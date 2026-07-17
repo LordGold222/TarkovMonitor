@@ -7,8 +7,8 @@
         <MudCollapse Expanded="_expanded">
             @foreach (LoadoutItem item in subItems)
             {
-
-                <LoadoutRecursor Loadout="@Loadout" Item="item" />
+@using System.Runtime.CompilerServices
+                <LoadoutRecursor Loadout="@Loadout" Item="item" @key="item._id" />
             }
         </MudCollapse>
     }
@@ -22,10 +22,11 @@
     public LoadoutItem Item { get; set; }
 
     private LoadoutItem[] subItems { get; set; } = { };
+    private static readonly ConditionalWeakTable<LoadoutItem[], Dictionary<string, LoadoutItem[]>> childIndexes = new();
 
     bool _expanded = false;
 
-    private TarkovDev.Item? devItem => TarkovDev.Items.Where(i => i.id == Item._tpl).FirstOrDefault();
+    private TarkovDev.Item? devItem;
 
     private int imgWidth => devItem != null ? (devItem.width * 31) + 1 : 96;
     private int imgHeight => devItem != null ? (devItem.height * 31) + 1 : 96;
@@ -33,11 +34,17 @@
     private string itemLink => devItem?.link ?? "";
     private string itemName => devItem?.name ?? "";
 
-    protected override void OnInitialized()
+    protected override void OnParametersSet()
     {
-        base.OnInitialized();
-        subItems = Loadout.Where(i => i.parentId == Item._id && TarkovDev.Items.Where(it => it.id == i._tpl).FirstOrDefault() != null).ToArray();
+        devItem = TarkovDev.FindItem(Item._tpl);
+        var index = childIndexes.GetValue(Loadout, BuildChildIndex);
+        subItems = index.TryGetValue(Item._id, out var children) ? children : Array.Empty<LoadoutItem>();
     }
+
+    private static Dictionary<string, LoadoutItem[]> BuildChildIndex(LoadoutItem[] loadout) => loadout
+        .Where(item => item.parentId != null && TarkovDev.FindItem(item._tpl) != null)
+        .GroupBy(item => item.parentId!)
+        .ToDictionary(group => group.Key, group => group.ToArray());
 
     private void OnExpandCollapseClick()
     {

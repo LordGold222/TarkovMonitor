@@ -8,7 +8,7 @@ using Microsoft.Win32;
 
 namespace TarkovMonitor
 {
-    internal class GameWatcher
+    internal sealed class GameWatcher : IDisposable
     {
         private Process? process;
         private const string GameStoppingMarker = "EFT.NetworkGame`1:GameStopping()";
@@ -71,6 +71,7 @@ namespace TarkovMonitor
             }
         }
         private readonly Dictionary<string, RaidInfo> Raids = new();
+        private const int MaximumCompletedRaids = 25;
         public string ScreenshotsPath
         {
             get
@@ -113,8 +114,29 @@ namespace TarkovMonitor
         public event EventHandler<ProfileEventArgs> InitialReadComplete;
         public event EventHandler<ControlSettingsEventArgs> ControlSettings;
 
-        private static string logPatternPrefix = @"(?<date>^\d{4}-\d{2}-\d{2}) (?<time>\d{2}:\d{2}:\d{2}\.\d{3})(?<tzoffset> [+-]\d{2}:\d{2})?\|";
-        private static string logPattern = @$"{logPatternPrefix}(?<message>.+$)\s*(?<json>^{{[\s\S]+?^}})?";
+        private const string LogPatternPrefix = @"(?<date>^\d{4}-\d{2}-\d{2}) (?<time>\d{2}:\d{2}:\d{2}\.\d{3})(?<tzoffset> [+-]\d{2}:\d{2})?\|";
+        private static readonly Regex LogPattern = new(
+            @$"{LogPatternPrefix}(?<message>.+$)\s*(?<json>^{{[\s\S]+?^}})?",
+            RegexOptions.Multiline | RegexOptions.Compiled,
+            TimeSpan.FromSeconds(2));
+        private static readonly Regex ScreenshotFilePattern = CreateRegex(@"\d{4}-\d{2}-\d{2}\[\d{2}-\d{2}\]_?(?<position>.+) \(\d\)\.png");
+        private static readonly Regex ScreenshotPositionPattern = CreateRegex(@"(?<x>-?[\d]+\.[\d]{2}), (?<y>-?[\d]+\.[\d]{2}), (?<z>-?[\d]+\.[\d]{2})_?(?<rx>-?[\d.]{1}\.[\d]{1,5}), (?<ry>-?[\d.]{1}\.[\d]{1,5}), (?<rz>-?[\d.]{1}\.[\d]{1,5}), (?<rw>-?[\d.]{1}\.[\d]{1,5})");
+        private static readonly Regex SessionModePattern = CreateRegex(@"Session mode: (?<mode>\w+)");
+        private static readonly Regex ProfilePattern = CreateRegex(@"(?:Select(?:ed)?Profile|PrepareSelectedProfileLocally) ProfileId:(?<profileId>\w+) AccountId:(?<accountId>\d+)");
+        private static readonly Regex MapBundlePattern = CreateRegex(@"scene preset path:maps\/(?<mapBundleName>[a-zA-Z0-9_]+)\.bundle");
+        private static readonly Regex LocationLoadPattern = CreateRegex(@"LocationLoaded:[0-9.,]+ real:(?<loadTime>[0-9.,]+)");
+        private static readonly Regex MatchingCompletedPattern = CreateRegex(@"MatchingCompleted:[0-9.,]+ real:(?<queueTime>[0-9.,]+)");
+        private static readonly Regex LocationPattern = CreateRegex(@"Location: (?<map>[^,]+)");
+        private static readonly Regex RaidIdPattern = CreateRegex(@"shortId: (?<raidId>[A-Z0-9]{6})");
+        private static readonly Regex LogFolderPattern = CreateRegex(@"log_(?<timestamp>\d+\.\d+\.\d+_\d+-\d+-\d+)");
+        private static readonly Regex ProfileDetailsPattern = CreateRegex(
+            @$"{LogPatternPrefix}(?<version>\d+\.\d+\.\d+\.\d+)\.\d+\|(?<logLevel>[^|]+)\|(?<logType>[^|]+)\|(?:SelectProfile|CompleteSelectedProfile) ProfileId:(?<profileId>[a-f0-9]+) AccountId:(?<accountId>\d+)");
+        private static readonly Regex ProfileTypeDetailsPattern = CreateRegex(
+            @$"{LogPatternPrefix}(?<version>\d+\.\d+\.\d+\.\d+)\.\d+\|(?<logLevel>[^|]+)\|(?<logType>[^|]+)\|Session mode: (?<profileType>\w+)");
+        private static readonly Regex LogRecordStartPattern = CreateRegex(@"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}(?: [+-]\d{2}:\d{2})?\|");
+
+        private static Regex CreateRegex(string pattern) => new(
+            pattern, RegexOptions.Compiled | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
         public static string GetDefaultLogsFolder()
         {
@@ -214,12 +236,12 @@ namespace TarkovMonitor
             try
             {
                 string filename = e.Name ?? "";
-                var match = Regex.Match(filename, @"\d{4}-\d{2}-\d{2}\[\d{2}-\d{2}\]_?(?<position>.+) \(\d\)\.png");
+                var match = ScreenshotFilePattern.Match(filename);
                 if (!match.Success)
                 {
                     return;
                 }
-                var position = Regex.Match(match.Groups["position"].Value, @"(?<x>-?[\d]+\.[\d]{2}), (?<y>-?[\d]+\.[\d]{2}), (?<z>-?[\d]+\.[\d]{2})_?(?<rx>-?[\d.]{1}\.[\d]{1,5}), (?<ry>-?[\d.]{1}\.[\d]{1,5}), (?<rz>-?[\d.]{1}\.[\d]{1,5}), (?<rw>-?[\d.]{1}\.[\d]{1,5})");
+                var position = ScreenshotPositionPattern.Match(match.Groups["position"].Value);
                 if (!position.Success)
                 {
                     return;
@@ -340,7 +362,7 @@ namespace TarkovMonitor
                 }
                 //var logPattern = @"(?<message>^\d{4}-\d{2}-\d{2}.+$)\s*(?<json>^{[\s\S]+?^})?";
                 //var logPattern = @"(?<date>^\d{4}-\d{2}-\d{2}) (?<time>\d{2}:\d{2}:\d{2}\.\d{3} [+-]\d{2}:\d{2})\|(?<logLevel>[^|]+)\|(?<logType>[^|]+)\|(?<message>.+$)\s*(?<json>^{[\s\S]+?^})?";
-                var logMessages = Regex.Matches(e.Data, logPattern, RegexOptions.Multiline);
+                var logMessages = LogPattern.Matches(e.Data);
 
 #if DEBUG                
                 //Debug.WriteLine("===log chunk start===");
@@ -356,7 +378,7 @@ namespace TarkovMonitor
                     //System.Diagnostics.Debug.WriteLine(eventLine);
                     if (eventLine.Contains("Session mode: "))
                     {
-                        var modeMatch = Regex.Match(eventLine, @"Session mode: (?<mode>\w+)");
+                        var modeMatch = SessionModePattern.Match(eventLine);
                         if (!modeMatch.Success)
                         {
                             continue;
@@ -370,7 +392,7 @@ namespace TarkovMonitor
                         || eventLine.Contains("SelectedProfile ProfileId:")
                         || eventLine.Contains("PrepareSelectedProfileLocally ProfileId:"))
                     {
-                        var profileIdMatch = Regex.Match(eventLine, @"(?:Select(?:ed)?Profile|PrepareSelectedProfileLocally) ProfileId:(?<profileId>\w+) AccountId:(?<accountId>\d+)");
+                        var profileIdMatch = ProfilePattern.Match(eventLine);
                         if (!profileIdMatch.Success)
                         {
                             continue;
@@ -383,6 +405,7 @@ namespace TarkovMonitor
                             {
                                 raidInfo.EndedTime = eventDate;
                                 RaidEnded?.Invoke(this, new(raidInfo, CurrentProfile));
+                                TrimCompletedRaids();
                             }
                             else
                             {
@@ -409,26 +432,27 @@ namespace TarkovMonitor
                     {
                         continue;
                     }
-                    var jsonString = "{}";
-                    if (logMessage.Groups["json"].Success)
-                    {
-                        jsonString = logMessage.Groups["json"].Value;
-                    }
                     /*Debug.WriteLine("logged message");
                     Debug.WriteLine(eventLine);
                     Debug.WriteLine("logged json");
                     Debug.WriteLine(jsonString);*/
-                    var jsonNode = JsonNode.Parse(jsonString);
+                    JsonNode? jsonNode = null;
+                    JsonNode? GetJsonNode()
+                    {
+                        if (jsonNode != null || !logMessage.Groups["json"].Success) return jsonNode;
+                        jsonNode = JsonNode.Parse(logMessage.Groups["json"].Value);
+                        return jsonNode;
+                    }
                     if (eventLine.Contains("Got notification | GroupMatchInviteAccept"))
                     {
                         // GroupMatchInviteAccept occurs when someone you send an invite accepts
                         // GroupMatchInviteSend occurs when you receive an invite and either accept or decline
-                        GroupInviteAccept?.Invoke(this, new LogContentEventArgs<GroupLogContent>() { LogContent = jsonNode?.AsObject().Deserialize<GroupLogContent>() ?? throw new Exception("Error parsing GroupEventArgs"), Profile = CurrentProfile });
+                        GroupInviteAccept?.Invoke(this, new LogContentEventArgs<GroupLogContent>() { LogContent = GetJsonNode()?.AsObject().Deserialize<GroupLogContent>() ?? throw new Exception("Error parsing GroupEventArgs"), Profile = CurrentProfile });
                     }
                     if (eventLine.Contains("Got notification | GroupMatchUserLeave"))
                     {
                         // User left the group
-                        GroupUserLeave?.Invoke(this, new LogContentEventArgs<GroupMatchUserLeaveLogContent>() { LogContent = jsonNode?.AsObject().Deserialize<GroupMatchUserLeaveLogContent>() ?? throw new Exception("Error parsing GroupMatchUserLeaveEventArgs"), Profile = CurrentProfile });
+                        GroupUserLeave?.Invoke(this, new LogContentEventArgs<GroupMatchUserLeaveLogContent>() { LogContent = GetJsonNode()?.AsObject().Deserialize<GroupMatchUserLeaveLogContent>() ?? throw new Exception("Error parsing GroupMatchUserLeaveEventArgs"), Profile = CurrentProfile });
                     }
 					if (eventLine.Contains("Got notification | GroupMatchWasRemoved"))
                     {
@@ -438,12 +462,12 @@ namespace TarkovMonitor
                     if (eventLine.Contains("Got notification | GroupMatchRaidSettings"))
                     {
                         // Occurs when group leader invites members to be ready
-                        GroupRaidSettings?.Invoke(this, new LogContentEventArgs<GroupRaidSettingsLogContent>() { LogContent = jsonNode?.AsObject().Deserialize<GroupRaidSettingsLogContent>() ?? throw new Exception("Error parsing GroupRaidSettingsEventArgs"), Profile = CurrentProfile });
+                        GroupRaidSettings?.Invoke(this, new LogContentEventArgs<GroupRaidSettingsLogContent>() { LogContent = GetJsonNode()?.AsObject().Deserialize<GroupRaidSettingsLogContent>() ?? throw new Exception("Error parsing GroupRaidSettingsEventArgs"), Profile = CurrentProfile });
                     }
                     if (eventLine.Contains("Got notification | GroupMatchRaidReady"))
                     {
                         // Occurs for each other member of the group when ready
-                        GroupMemberReady?.Invoke(this, new LogContentEventArgs<GroupMatchRaidReadyLogContent>() { LogContent = jsonNode?.AsObject().Deserialize<GroupMatchRaidReadyLogContent>() ?? throw new Exception("Error parsing GroupMatchRaidReadyEventArgs"), Profile = CurrentProfile });
+                        GroupMemberReady?.Invoke(this, new LogContentEventArgs<GroupMatchRaidReadyLogContent>() { LogContent = GetJsonNode()?.AsObject().Deserialize<GroupMatchRaidReadyLogContent>() ?? throw new Exception("Error parsing GroupMatchRaidReadyEventArgs"), Profile = CurrentProfile });
                     }
                     /*if (eventLine.Contains("application|Matching with group id"))
                     {
@@ -456,10 +480,10 @@ namespace TarkovMonitor
                         {
                             Profile = CurrentProfile,
                         };
-                        var scenePathMatch = Regex.Match(eventLine, @"scene preset path:(?<scenePath>maps\/[a-zA-Z0-9_]+\.bundle)");
-                        if (scenePathMatch.Success)
+                        var bundleMatch = MapBundlePattern.Match(eventLine);
+                        if (bundleMatch.Success)
                         {
-                            var scenePath = scenePathMatch.Groups["scenePath"].Value;
+                            var scenePath = $"maps/{bundleMatch.Groups["mapBundleName"].Value}.bundle";
                             var map = TarkovDev.Maps.Find((map) => map.scenePath == scenePath);
                             if (map != null)
                             {
@@ -471,7 +495,7 @@ namespace TarkovMonitor
                     if (eventLine.Contains("application|LocationLoaded"))
                     {
                         // The map has been loaded and the game is searching for a match
-                        raidInfo.MapLoadTime = float.Parse(Regex.Match(eventLine, @"LocationLoaded:[0-9.,]+ real:(?<loadTime>[0-9.,]+)").Groups["loadTime"].Value.Replace(",", "."), CultureInfo.InvariantCulture);
+                        raidInfo.MapLoadTime = float.Parse(LocationLoadPattern.Match(eventLine).Groups["loadTime"].Value.Replace(",", "."), CultureInfo.InvariantCulture);
 						//MatchingStarted?.Invoke(this, new(raidInfo, CurrentProfile));
 					}
 					if (eventLine.Contains("application|MatchingCompleted"))
@@ -480,7 +504,7 @@ namespace TarkovMonitor
 						// Just the queue time is available so far
 						// Occurs on initial raid load and when the user cancels matching
                         // Does not occur when the user re-connects to a raid in progress
-						var queueTimeMatch = Regex.Match(eventLine, @"MatchingCompleted:[0-9.,]+ real:(?<queueTime>[0-9.,]+)");
+						var queueTimeMatch = MatchingCompletedPattern.Match(eventLine);
 						raidInfo.QueueTime = float.Parse(queueTimeMatch.Groups["queueTime"].Value.Replace(",", "."), CultureInfo.InvariantCulture);
 					}
                     if (eventLine.Contains("application|TRACE-NetworkGameCreate profileStatus"))
@@ -488,10 +512,10 @@ namespace TarkovMonitor
                         // Immediately after matching is complete
                         // Sufficient information is available to raise the MatchFound event
                         var mapUnknown = raidInfo.Map == null;
-                        var mapNameId = Regex.Match(eventLine, "Location: (?<map>[^,]+)").Groups["map"].Value;
+                        var mapNameId = LocationPattern.Match(eventLine).Groups["map"].Value;
                         raidInfo.Map = TarkovDev.Maps.Find(map => map.nameId == mapNameId);
                         raidInfo.Online = eventLine.Contains("RaidMode: Online");
-                        raidInfo.RaidId = Regex.Match(eventLine, @"shortId: (?<raidId>[A-Z0-9]{6})").Groups["raidId"].Value;
+                        raidInfo.RaidId = RaidIdPattern.Match(eventLine).Groups["raidId"].Value;
                         if (Raids.ContainsKey(raidInfo.RaidId)) {
                             raidInfo = Raids[raidInfo.RaidId];
                             raidInfo.Reconnected = true;
@@ -499,6 +523,7 @@ namespace TarkovMonitor
                         else
                         {
                             Raids.Add(raidInfo.RaidId, raidInfo);
+                            TrimCompletedRaids();
                         }
                         if (!raidInfo.Reconnected && raidInfo.Online && raidInfo.QueueTime > 0)
                         {
@@ -542,7 +567,8 @@ namespace TarkovMonitor
                     }
                     if (eventLine.Contains("Got notification | UserMatchOver"))
                     {
-                        RaidExited?.Invoke(this, new RaidExitedEventArgs { Map = jsonNode?["location"]?.ToString() ?? throw new Exception("Error parsing raid location"), RaidId = jsonNode?["shortId"]?.ToString() });
+                        var raidExitJson = GetJsonNode();
+                        RaidExited?.Invoke(this, new RaidExitedEventArgs { Map = raidExitJson?["location"]?.ToString() ?? throw new Exception("Error parsing raid location"), RaidId = raidExitJson?["shortId"]?.ToString() });
                         raidInfo = new()
                         {
                             Profile = CurrentProfile,
@@ -561,28 +587,29 @@ namespace TarkovMonitor
                     }
                     if (eventLine.Contains("Got notification | ChatMessageReceived"))
                     {
-                        var messageEvent = jsonNode?.AsObject().Deserialize<ChatMessageLogContent>() ?? throw new Exception("Error parsing ChatMessageLogContent");
+                        var chatJson = GetJsonNode();
+                        var messageEvent = chatJson?.AsObject().Deserialize<ChatMessageLogContent>() ?? throw new Exception("Error parsing ChatMessageLogContent");
                         if (messageEvent.message.type == MessageType.PlayerMessage)
                         {
                             continue;
                         }
-                        var systemMessageEvent = jsonNode?.AsObject().Deserialize<SystemChatMessageLogContent>() ?? throw new Exception ("Error parsing SystemChatMessageLogContent");
+                        var systemMessageEvent = chatJson?.AsObject().Deserialize<SystemChatMessageLogContent>() ?? throw new Exception ("Error parsing SystemChatMessageLogContent");
                         if (messageEvent.message.type == MessageType.FleaMarket)
 						{
 							if (systemMessageEvent.message.templateId == "5bdabfb886f7743e152e867e 0")
 							{
-								FleaSold?.Invoke(this, new LogContentEventArgs<FleaSoldMessageLogContent>() { LogContent = jsonNode?.AsObject().Deserialize<FleaSoldMessageLogContent>() ?? throw new Exception("Error parsing FleaSoldMessageLogContent"), Profile = CurrentProfile });
+								FleaSold?.Invoke(this, new LogContentEventArgs<FleaSoldMessageLogContent>() { LogContent = chatJson?.AsObject().Deserialize<FleaSoldMessageLogContent>() ?? throw new Exception("Error parsing FleaSoldMessageLogContent"), Profile = CurrentProfile });
 								continue;
 							}
 							if (systemMessageEvent.message.templateId == "5bdabfe486f7743e1665df6e 0")
 							{
-								FleaOfferExpired?.Invoke(this, new LogContentEventArgs<FleaExpiredMessageLogContent>() { LogContent = jsonNode?.AsObject().Deserialize<FleaExpiredMessageLogContent>() ?? throw new Exception("Error parsing FleaExpiredMessageLogContent"), Profile = CurrentProfile });
+								FleaOfferExpired?.Invoke(this, new LogContentEventArgs<FleaExpiredMessageLogContent>() { LogContent = chatJson?.AsObject().Deserialize<FleaExpiredMessageLogContent>() ?? throw new Exception("Error parsing FleaExpiredMessageLogContent"), Profile = CurrentProfile });
 								continue;
 							}
 						}
                         if (systemMessageEvent.message.type >= MessageType.TaskStarted && systemMessageEvent.message.type <= MessageType.TaskFinished)
                         {
-                            var args = jsonNode?.AsObject().Deserialize<TaskStatusMessageLogContent>() ?? throw new Exception("Error parsing TaskStatusMessageLogContent");
+                            var args = chatJson?.AsObject().Deserialize<TaskStatusMessageLogContent>() ?? throw new Exception("Error parsing TaskStatusMessageLogContent");
                             TaskModified?.Invoke(this, new LogContentEventArgs<TaskStatusMessageLogContent>() { LogContent = args, Profile = CurrentProfile });
                             if (args.Status == TaskStatus.Started)
                             {
@@ -629,7 +656,10 @@ namespace TarkovMonitor
                 folderDictionary.Add(folderDate, folderName);
             }
             // Return the dictionary sorted by the timestamp
-            return folderDictionary.OrderByDescending(key => key.Key).ToDictionary(x => x.Key, x => x.Value);
+            var sortedFolders = new Dictionary<DateTime, string>(folderDictionary.Count);
+            foreach (var folder in folderDictionary.OrderByDescending(key => key.Key))
+                sortedFolders.Add(folder.Key, folder.Value);
+            return sortedFolders;
         }
 
         // Process the log files in the specified folder
@@ -674,15 +704,12 @@ namespace TarkovMonitor
                         continue;
                     }
 
-                    // Read the file into memory using UTF-8 encoding
                     using var fileStream = new FileStream(logFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                     using var textReader = new StreamReader(fileStream, Encoding.UTF8);
-                    var fileContents = textReader.ReadToEnd();
-
-                    var logMessages = Regex.Matches(fileContents, logPattern, RegexOptions.Multiline);
-
-                    foreach (Match match in logMessages)
+                    foreach (var record in EnumerateLogRecords(textReader))
                     {
+                        var match = LogPattern.Match(record);
+                        if (!match.Success) continue;
                         var dateTimeString = match.Groups["date"].Value + " " + match.Groups["time"].Value;
                         DateTime logMessageDate = DateTime.ParseExact(dateTimeString, "yyyy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture);
 
@@ -695,6 +722,41 @@ namespace TarkovMonitor
                     }
                 }
             }
+        }
+
+        private void TrimCompletedRaids()
+        {
+            var completedRaidIds = Raids
+                .Where(raid => raid.Value.EndedTime != null)
+                .OrderBy(raid => raid.Value.EndedTime)
+                .Select(raid => raid.Key)
+                .ToList();
+
+            var removeCount = completedRaidIds.Count - MaximumCompletedRaids;
+            for (var i = 0; i < removeCount; i++)
+            {
+                Raids.Remove(completedRaidIds[i]);
+            }
+        }
+
+        private static IEnumerable<string> EnumerateLogRecords(StreamReader reader)
+        {
+            StringBuilder? record = null;
+            string? line;
+            while ((line = reader.ReadLine()) != null)
+            {
+                if (LogRecordStartPattern.IsMatch(line))
+                {
+                    if (record != null) yield return record.ToString();
+                    record = new StringBuilder(line);
+                }
+                else if (record != null)
+                {
+                    record.AppendLine();
+                    record.Append(line);
+                }
+            }
+            if (record != null) yield return record.ToString();
         }
 
         public List<LogDetails> GetLogDetails(string folderPath)
@@ -719,13 +781,20 @@ namespace TarkovMonitor
             }
             using var fileStream = new FileStream(appLogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             using var textReader = new StreamReader(fileStream, Encoding.UTF8);
-            var applicationLog = textReader.ReadToEnd();
-            var matches = Regex.Matches(applicationLog, @$"{logPatternPrefix}(?<version>\d+\.\d+\.\d+\.\d+)\.\d+\|(?<logLevel>[^|]+)\|(?<logType>[^|]+)\|(?:SelectProfile|CompleteSelectedProfile) ProfileId:(?<profileId>[a-f0-9]+) AccountId:(?<accountId>\d+)", RegexOptions.Multiline);
+            var matches = new List<Match>();
+            var profileTypeMatches = new List<Match>();
+            string? line;
+            while ((line = textReader.ReadLine()) != null)
+            {
+                var profileMatch = ProfileDetailsPattern.Match(line);
+                if (profileMatch.Success) matches.Add(profileMatch);
+                var profileTypeMatch = ProfileTypeDetailsPattern.Match(line);
+                if (profileTypeMatch.Success) profileTypeMatches.Add(profileTypeMatch);
+            }
             if (matches.Count == 0)
             {
                 return logDetails;
             }
-            var profileTypeMatches = Regex.Matches(applicationLog, @$"{logPatternPrefix}(?<version>\d+\.\d+\.\d+\.\d+)\.\d+\|(?<logLevel>[^|]+)\|(?<logType>[^|]+)\|Session mode: (?<profileType>\w+)", RegexOptions.Multiline);
             for (var i = 0; i < matches.Count; i++)
             {
                 Match match = matches[i];
@@ -755,7 +824,7 @@ namespace TarkovMonitor
             {
                 return breakpoints;
             }
-            foreach (var kvp in GetLogFolders().OrderBy(key => key.Key).ToDictionary(x => x.Key, x => x.Value))
+            foreach (var kvp in GetLogFolders().OrderBy(key => key.Key))
             {
                 List<LogDetails> folderBreakpoints = GetLogDetails(kvp.Value);
                 foreach(var breakpoint in folderBreakpoints)
@@ -840,7 +909,7 @@ namespace TarkovMonitor
             var latestLogFolder = logFolders.Last();
             foreach (var logFolder in logFolders)
             {
-                var dateTimeMatch = Regex.Match(logFolder, @"log_(?<timestamp>\d+\.\d+\.\d+_\d+-\d+-\d+)").Groups["timestamp"];
+                var dateTimeMatch = LogFolderPattern.Match(logFolder).Groups["timestamp"];
                 if (!dateTimeMatch.Success)
                 {
                     continue;
@@ -860,39 +929,77 @@ namespace TarkovMonitor
         private void WatchLogsFolder(string folderPath)
         {
             var files = System.IO.Directory.GetFiles(folderPath);
-            var monitorsStarted = 0;
-            var monitorsCompletedInitialRead = 0;
             List<string> monitoringLogs = new() { "notifications.log", "application.log", "output.log", "notifications_000.log", "application_000.log", "output_000.log" };
+            var startupMonitors = new Dictionary<GameLogType, LogMonitor>();
+
             foreach (var file in files)
             {
                 foreach (var logType in monitoringLogs)
                 {
-                    monitorsStarted++;
                     if (!file.Contains(logType))
                     {
-                        monitorsCompletedInitialRead++;
                         continue;
                     }
-                    var monitor = StartNewMonitor(file);
-                    if (monitor == null || InitialLogsRead)
+
+                    var monitor = CreateNewMonitor(file);
+                    if (monitor != null)
                     {
-                        monitorsCompletedInitialRead++;
-                        break;
+                        startupMonitors[monitor.Type] = monitor;
                     }
-                    monitor.InitialReadComplete += (object? sender, EventArgs e) => {
-                        monitorsCompletedInitialRead++;
-                        if (monitorsCompletedInitialRead == monitorsStarted)
-                        {
-                            InitialLogsRead = true;
-                            InitialReadComplete?.Invoke(this, new(CurrentProfile));
-                        }
-                    };
                     break;
                 }
             }
+
+            if (InitialLogsRead)
+            {
+                foreach (var monitor in startupMonitors.Values)
+                {
+                    _ = monitor.Start();
+                }
+                return;
+            }
+
+            var monitorsRemaining = startupMonitors.Count;
+            if (monitorsRemaining == 0)
+            {
+                return;
+            }
+
+            var initializationRaised = 0;
+            foreach (var monitor in startupMonitors.Values)
+            {
+                EventHandler? initialReadHandler = null;
+                initialReadHandler = (sender, e) =>
+                {
+                    monitor.InitialReadComplete -= initialReadHandler;
+                    if (Interlocked.Decrement(ref monitorsRemaining) == 0 &&
+                        Interlocked.Exchange(ref initializationRaised, 1) == 0)
+                    {
+                        InitialLogsRead = true;
+                        InitialReadComplete?.Invoke(this, new(CurrentProfile));
+                    }
+                };
+                monitor.InitialReadComplete += initialReadHandler;
+            }
+
+            // A non-application monitor can complete synchronously. Start only after
+            // every completion handler is attached so initialization cannot miss it.
+            foreach (var monitor in startupMonitors.Values)
+            {
+                _ = monitor.Start();
+            }
         }
 
-        private LogMonitor? StartNewMonitor(string path)
+        private void StartNewMonitor(string path)
+        {
+            var monitor = CreateNewMonitor(path);
+            if (monitor != null)
+            {
+                _ = monitor.Start();
+            }
+        }
+
+        private LogMonitor? CreateNewMonitor(string path)
         {
             GameLogType? newType = null;
             if (path.Contains("application.log") || path.Contains("application_000.log"))
@@ -920,16 +1027,32 @@ namespace TarkovMonitor
             //Debug.WriteLine($"Starting new {newType} monitor at {path}");
             if (Monitors.ContainsKey((GameLogType)newType))
             {
-                Monitors[(GameLogType)newType].Stop();
+                Monitors[(GameLogType)newType].Dispose();
             }
             var newMon = new LogMonitor(path, (GameLogType)newType);
             newMon.NewLogData += GameWatcher_NewLogData;
             newMon.Exception += (sender, e) => {
                 ExceptionThrown?.Invoke(sender, e);
             };
-            newMon.Start();
             Monitors[(GameLogType)newType] = newMon;
             return newMon;
+        }
+
+        public void Dispose()
+        {
+            processTimer.Stop();
+            processTimer.Elapsed -= ProcessTimer_Elapsed;
+            processTimer.Dispose();
+            logFileCreateWatcher.EnableRaisingEvents = false;
+            logFileCreateWatcher.Created -= LogFileCreateWatcher_Created;
+            logFileCreateWatcher.Dispose();
+            screenshotWatcher.EnableRaisingEvents = false;
+            screenshotWatcher.Created -= ScreenshotWatcher_Created;
+            screenshotWatcher.Created -= ScreenshotWatcher_FolderCreated;
+            screenshotWatcher.Renamed -= ScreenshotWatcher_FolderCreated;
+            screenshotWatcher.Dispose();
+            foreach (var monitor in Monitors.Values) monitor.Dispose();
+            Monitors.Clear();
         }
 	}
 	public enum GameLogType
@@ -1022,6 +1145,7 @@ namespace TarkovMonitor
         public float X { get; set; }
         public float Y { get; set; }
         public float Z { get; set; }
+        public Position() { }
         public Position(float x, float y, float z)
         {
             X = x;

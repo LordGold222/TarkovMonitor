@@ -334,7 +334,7 @@ namespace TarkovMonitor.Properties {
                 this["language"] = value;
             }
         }
-        
+
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
         [global::System.Configuration.DefaultSettingValueAttribute("False")]
@@ -346,5 +346,120 @@ namespace TarkovMonitor.Properties {
                 this["pauseMediaOnRaid"] = value;
             }
         }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool mapOverlayEnabled {
+            get {
+                return ((bool)(this["mapOverlayEnabled"]));
+            }
+            set {
+                this["mapOverlayEnabled"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("360")]
+        public int mapOverlaySize {
+            get {
+                return ((int)(this["mapOverlaySize"]));
+            }
+            set {
+                this["mapOverlaySize"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("85")]
+        public int mapOverlayOpacity {
+            get {
+                return ((int)(this["mapOverlayOpacity"]));
+            }
+            set {
+                this["mapOverlayOpacity"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool mapOverlayPositionSet {
+            get {
+                return ((bool)(this["mapOverlayPositionSet"]));
+            }
+            set {
+                this["mapOverlayPositionSet"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("")]
+        public string mapOverlayMonitor {
+            get {
+                return ((string)(this["mapOverlayMonitor"]));
+            }
+            set {
+                this["mapOverlayMonitor"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("0")]
+        public int mapOverlayLeft {
+            get {
+                return ((int)(this["mapOverlayLeft"]));
+            }
+            set {
+                this["mapOverlayLeft"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("0")]
+        public int mapOverlayTop {
+            get {
+                return ((int)(this["mapOverlayTop"]));
+            }
+            set {
+                this["mapOverlayTop"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool automaticScreenshotsEnabled {
+            get { return ((bool)(this["automaticScreenshotsEnabled"])); }
+            set { this["automaticScreenshotsEnabled"] = value; }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("10")]
+        public int automaticScreenshotIntervalSeconds {
+            get { return ((int)(this["automaticScreenshotIntervalSeconds"])); }
+            set { this["automaticScreenshotIntervalSeconds"] = value; }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute(), global::System.Configuration.DefaultSettingValueAttribute("True")]
+        public bool mapOverlayShowPmcExtracts { get { return ((bool)this["mapOverlayShowPmcExtracts"]); } set { this["mapOverlayShowPmcExtracts"] = value; } }
+        [global::System.Configuration.UserScopedSettingAttribute(), global::System.Configuration.DefaultSettingValueAttribute("True")]
+        public bool mapOverlayShowScavExtracts { get { return ((bool)this["mapOverlayShowScavExtracts"]); } set { this["mapOverlayShowScavExtracts"] = value; } }
+        [global::System.Configuration.UserScopedSettingAttribute(), global::System.Configuration.DefaultSettingValueAttribute("True")]
+        public bool mapOverlayShowSharedExtracts { get { return ((bool)this["mapOverlayShowSharedExtracts"]); } set { this["mapOverlayShowSharedExtracts"] = value; } }
+        [global::System.Configuration.UserScopedSettingAttribute(), global::System.Configuration.DefaultSettingValueAttribute("True")]
+        public bool mapOverlayShowTransits { get { return ((bool)this["mapOverlayShowTransits"]); } set { this["mapOverlayShowTransits"] = value; } }
+        [global::System.Configuration.UserScopedSettingAttribute(), global::System.Configuration.DefaultSettingValueAttribute("True")]
+        public bool mapOverlayShowHazards { get { return ((bool)this["mapOverlayShowHazards"]); } set { this["mapOverlayShowHazards"] = value; } }
+        [global::System.Configuration.UserScopedSettingAttribute(), global::System.Configuration.DefaultSettingValueAttribute("True")]
+        public bool mapOverlayShowBtrStops { get { return ((bool)this["mapOverlayShowBtrStops"]); } set { this["mapOverlayShowBtrStops"] = value; } }
+        [global::System.Configuration.UserScopedSettingAttribute(), global::System.Configuration.DefaultSettingValueAttribute("True")]
+        public bool mapOverlayShowMarkerNames { get { return ((bool)this["mapOverlayShowMarkerNames"]); } set { this["mapOverlayShowMarkerNames"] = value; } }
     }
 }

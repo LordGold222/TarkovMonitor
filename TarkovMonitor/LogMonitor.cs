@@ -1,100 +1,121 @@
-﻿using System.Text;
+using System.Text;
 
 namespace TarkovMonitor
 {
-    internal class LogMonitor
+    internal sealed class LogMonitor : IDisposable
     {
         public string Path { get; set; }
         public GameLogType Type { get; set; }
-        public event EventHandler InitialReadComplete;
-        public event EventHandler<NewLogDataEventArgs> NewLogData;
-        public event EventHandler<ExceptionEventArgs> Exception;
-        private bool cancel;
-        private int MaxBufferLength = 1024;
+        public event EventHandler? InitialReadComplete;
+        public event EventHandler<NewLogDataEventArgs>? NewLogData;
+        public event EventHandler<ExceptionEventArgs>? Exception;
+
+        private const int MaxBufferLength = 1024;
+        private readonly CancellationTokenSource cancellation = new();
+        private readonly byte[] buffer = new byte[MaxBufferLength];
+        private bool started;
 
         public LogMonitor(string path, GameLogType logType)
         {
             Path = path;
             Type = logType;
-            cancel = false;
         }
 
         public async Task Start()
         {
-            await Task.Run(() =>
+            if (started) return;
+            started = true;
+
+            long fileBytesRead = 0;
+            if (Type != GameLogType.Application)
             {
-                long fileBytesRead = 0;
-                if (Type != GameLogType.Application)
+                while (!cancellation.IsCancellationRequested)
                 {
                     try
                     {
-                        // if not reading from start, we read new log entries starting after the initial state of the log
-                        fileBytesRead = new FileInfo(this.Path).Length;
-                        InitialReadComplete?.Invoke(this, new());
+                        fileBytesRead = new FileInfo(Path).Length;
+                        InitialReadComplete?.Invoke(this, EventArgs.Empty);
+                        break;
                     }
                     catch (Exception ex)
                     {
-                        Exception?.Invoke(this, new(ex, $"getting initial {this.Type} log data size"));
-                        //System.Diagnostics.Debug.WriteLine($"Error getting initial size of {Path}: {ex.Message}");
-                        Thread.Sleep(5000);
-                        Start();
-                        return;
+                        Exception?.Invoke(this, new(ex, $"getting initial {Type} log data size"));
+                        if (!await DelayUntilNextPoll()) return;
                     }
                 }
+            }
 
-                while (true)
+            while (!cancellation.IsCancellationRequested)
+            {
+                try
                 {
-                    if (cancel) break;
-                    try
+                    var fileSize = new FileInfo(Path).Length;
+                    if (fileSize > fileBytesRead)
                     {
-                        var fileSize = new FileInfo(this.Path).Length;
-                        if (fileSize > fileBytesRead)
+                        using var fs = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite,
+                            MaxBufferLength, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                        fs.Seek(fileBytesRead, SeekOrigin.Begin);
+                        var decoder = Encoding.UTF8.GetDecoder();
+                        var text = new StringBuilder((int)Math.Min(fileSize - fileBytesRead, 1024 * 1024));
+                        var chars = new char[Encoding.UTF8.GetMaxCharCount(MaxBufferLength)];
+                        var newBytesRead = 0;
+                        int bytesRead;
+                        while ((bytesRead = await fs.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellation.Token)) > 0)
                         {
-                            //System.Diagnostics.Debug.WriteLine($"{this.Type} log has {fileSize - fileBytesRead} new bytes");
-                            using var fs = new FileStream(this.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                            fs.Seek(fileBytesRead, SeekOrigin.Begin);
-                            var buffer = new byte[MaxBufferLength];
-                            var chunks = new List<string>();
-                            //System.Diagnostics.Debug.WriteLine($"{this.Type} reading new byte chunk");
-                            var bytesRead = fs.Read(buffer, 0, buffer.Length);
-                            var newBytesRead = 0;
-                            while (bytesRead > 0)
-                            {
-                                newBytesRead += bytesRead;
-                                //System.Diagnostics.Debug.WriteLine($"{this.Type} read {bytesRead} byte chunk");
-                                var text = Encoding.UTF8.GetString(buffer, 0, bytesRead);
-
-                                chunks.Add(text);
-                                //System.Diagnostics.Debug.WriteLine($"{this.Type} reading new byte chunk (in loop)");
-                                bytesRead = fs.Read(buffer, 0, buffer.Length);
-                            }
-                            //System.Diagnostics.Debug.WriteLine($"{this.Type} log read {newBytesRead} new bytes");
-                            NewLogData?.Invoke(this, new NewLogDataEventArgs { Type = this.Type, Data = string.Join("", chunks.ToArray()), InitialRead = fileBytesRead == 0 });
-                            if (fileBytesRead == 0)
-                            {
-                                InitialReadComplete?.Invoke(this, new());
-                            }
-                            fileBytesRead += newBytesRead;
+                            newBytesRead += bytesRead;
+                            var charCount = decoder.GetChars(buffer, 0, bytesRead, chars, 0, flush: false);
+                            text.Append(chars, 0, charCount);
                         }
-                    }
-                    catch (Exception ex) {
-                        //System.Diagnostics.Debug.WriteLine($"Error reading {this.Type} log: {ex}");
-                        Exception?.Invoke(this, new(ex, $"reading {this.Type} log data"));
-                    }
+                        var remaining = decoder.GetChars(Array.Empty<byte>(), 0, 0, chars, 0, flush: true);
+                        text.Append(chars, 0, remaining);
 
-                    Thread.Sleep(Type == GameLogType.Output ? 250 : 5000);
+                        NewLogData?.Invoke(this, new NewLogDataEventArgs
+                        {
+                            Type = Type,
+                            Data = text.ToString(),
+                            InitialRead = fileBytesRead == 0
+                        });
+                        if (fileBytesRead == 0) InitialReadComplete?.Invoke(this, EventArgs.Empty);
+                        fileBytesRead += newBytesRead;
+                    }
                 }
-            });
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { break; }
+                catch (Exception ex)
+                {
+                    Exception?.Invoke(this, new(ex, $"reading {Type} log data"));
+                }
+
+                if (!await DelayUntilNextPoll()) break;
+            }
         }
-        public void Stop()
+
+        private async Task<bool> DelayUntilNextPoll()
         {
-            cancel = true;
+            try
+            {
+                await Task.Delay(Type == GameLogType.Output
+                    ? TimeSpan.FromMilliseconds(250)
+                    : TimeSpan.FromSeconds(5), cancellation.Token);
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
         }
-	}
-	public class NewLogDataEventArgs : EventArgs
-	{
-		public GameLogType Type { get; set; }
-		public string Data { get; set; }
+
+        public void Stop() => cancellation.Cancel();
+        public void Dispose()
+        {
+            cancellation.Cancel();
+            cancellation.Dispose();
+        }
+    }
+
+    public class NewLogDataEventArgs : EventArgs
+    {
+        public GameLogType Type { get; set; }
+        public string Data { get; set; } = "";
         public bool InitialRead { get; set; }
-	}
+    }
 }

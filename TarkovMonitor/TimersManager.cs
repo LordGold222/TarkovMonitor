@@ -7,7 +7,7 @@ using System.Diagnostics;
 
 namespace TarkovMonitor
 {
-    internal class TimersManager
+    internal sealed class TimersManager : IDisposable
     {
         public event EventHandler<TimerChangedEventArgs> RaidTimerChanged;
         public event EventHandler<TimerChangedEventArgs> RunThroughTimerChanged;
@@ -30,13 +30,7 @@ namespace TarkovMonitor
             // Get Scav cooldown time from TarkovTracker but ensuring the API has been called and hydrated at least once.
             // without this, the scav cooldown time will be 25.
             // We only need to run this the first time the app starts.
-            TarkovTracker.ProgressRetrieved += (sender, e) =>
-            {
-                ScavCooldownTime = TimeSpan.FromSeconds(TarkovDev.ScavCooldownSeconds());
-                Debug.WriteLine($"ScavCooldownTime: {ScavCooldownTime}");
-                
-                TarkovTracker.ProgressRetrieved -= (sender, e) => { };
-            };
+            TarkovTracker.ProgressRetrieved += TarkovTracker_ProgressRetrieved;
 
             RunThroughRemainingTime = Properties.Settings.Default.runthroughTime;
             
@@ -48,7 +42,14 @@ namespace TarkovMonitor
             timerScavCooldown = new System.Threading.Timer(timerScavCooldown_Elapsed, null, Timeout.Infinite, 1000);
         }
 
-        private async void Eft_RaidStarted(object? sender, RaidInfoEventArgs e)
+        private void TarkovTracker_ProgressRetrieved(object? sender, EventArgs e)
+        {
+            ScavCooldownTime = TimeSpan.FromSeconds(TarkovDev.ScavCooldownSeconds());
+            Debug.WriteLine($"ScavCooldownTime: {ScavCooldownTime}");
+            TarkovTracker.ProgressRetrieved -= TarkovTracker_ProgressRetrieved;
+        }
+
+        private void Eft_RaidStarted(object? sender, RaidInfoEventArgs e)
         {
             if (e.RaidInfo.Reconnected)
                 return;
@@ -81,6 +82,7 @@ namespace TarkovMonitor
 
             if (!e.RaidInfo.Reconnected && (e.RaidInfo.RaidType == RaidType.Scav || e.RaidInfo.RaidType == RaidType.PVE))
             {
+                ScavCooldownTime = TimeSpan.FromSeconds(TarkovDev.ScavCooldownSeconds());
                 timerScavCooldown.Change(0, 1000);
             }
 
@@ -128,7 +130,7 @@ namespace TarkovMonitor
             });
         }
 
-        private async void timerScavCooldown_Elapsed(object state)
+        private void timerScavCooldown_Elapsed(object state)
         {
             if (cancellationTokenSource.IsCancellationRequested)
                 return;
@@ -147,6 +149,18 @@ namespace TarkovMonitor
             {
                 TimerValue = ScavCooldownTime
             });
+        }
+
+        public void Dispose()
+        {
+            cancellationTokenSource.Cancel();
+            TarkovTracker.ProgressRetrieved -= TarkovTracker_ProgressRetrieved;
+            eft.RaidStarted -= Eft_RaidStarted;
+            eft.RaidEnded -= Eft_RaidEnded;
+            timerRaid.Dispose();
+            timerRunThrough.Dispose();
+            timerScavCooldown.Dispose();
+            cancellationTokenSource.Dispose();
         }
     }
 

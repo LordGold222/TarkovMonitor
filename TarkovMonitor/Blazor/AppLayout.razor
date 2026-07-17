@@ -1,6 +1,7 @@
 ﻿@using System.Diagnostics
 @inherits LayoutComponentBase
 @layout MainLayout
+@implements IDisposable
 
 @inject IJSRuntime JSRuntime;
 @inject LocalizationService LocalizationService
@@ -61,5 +62,10 @@
 	private void OnLanguageChanged(object? sender, EventArgs e)
 	{
 		InvokeAsync(StateHasChanged);
+	}
+
+	public void Dispose()
+	{
+		LocalizationService.LanguageChanged -= OnLanguageChanged;
 	}
 }

@@ -13,9 +13,17 @@
         /// <param name="disposing">true if managed resources should be disposed; otherwise, false.</param>
         protected override void Dispose(bool disposing)
         {
-            if (disposing && (components != null))
+            if (disposing)
             {
-                components.Dispose();
+                timersManager.RunThroughTimerChanged -= RunthroughTimer_Changed;
+                timersManager.ScavCooldownTimerChanged -= ScavCooldownTimer_Changed;
+                TarkovDev.StopAutoUpdates();
+                UpdateCheck.Shutdown();
+                SocketClient.Shutdown();
+                mapOverlayForm?.Dispose();
+                serviceProvider?.Dispose();
+                messageLog.Dispose();
+                components?.Dispose();
             }
             base.Dispose(disposing);
         }

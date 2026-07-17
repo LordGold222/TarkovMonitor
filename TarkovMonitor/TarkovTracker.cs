@@ -1,4 +1,5 @@
 ﻿using System.Net;
+using System.Security.Authentication;
 using System.Text.Json;
 using System.Transactions;
 using Refit;
@@ -14,28 +15,30 @@ namespace TarkovMonitor
             HttpClient Client { get; }
 
             [Get("/token")]
-            [Headers("Authorization: Bearer {token}")]
-            Task<TokenResponse> TestToken(string token);
+            Task<TokenResponse> TestToken([Authorize("Bearer")] string token);
 
             [Get("/progress")]
-            [Headers("Authorization: Bearer")]
-            Task<ProgressResponse> GetProgress();
+            Task<ProgressResponse> GetProgress([Authorize("Bearer")] string token);
 
             [Post("/progress/task/{id}")]
-            [Headers("Authorization: Bearer")]
-            Task<string> SetTaskStatus(string id, [Body] TaskStatusBody body);
+            Task<string> SetTaskStatus(string id, [Body] TaskStatusBody body, [Authorize("Bearer")] string token);
 
             [Post("/progress/tasks")]
-            [Headers("Authorization: Bearer")]
-            Task<string> SetTaskStatuses([Body] List<TaskStatusBody> body);
+            Task<string> SetTaskStatuses([Body] List<TaskStatusBody> body, [Authorize("Bearer")] string token);
         }
-
-        private static ITarkovTrackerAPI api = InitAPI();
 
         public static ProgressResponse Progress { get; private set; } = new();
         public static bool ValidToken { get; private set; } = false;
         private static Dictionary<string, string> tokens = new();
         private static string currentProfile = "";
+        private static int clientGeneration;
+        private static int validatedClientGeneration = -1;
+        private static string validatedProfile = "";
+        private static string validatedToken = "";
+        private static string currentApiBaseUrl = "";
+        private static bool usingLegacyOrgApi;
+        private static readonly object apiSync = new();
+        private static ITarkovTrackerAPI api = InitAPI();
         public static string CurrentProfileId { get { return currentProfile; } }
 
         public static event EventHandler<EventArgs>? TokenValidated;
@@ -50,28 +53,104 @@ namespace TarkovMonitor
             tokens = JsonSerializer.Deserialize<Dictionary<string, string>>(Properties.Settings.Default.tarkovTrackerTokens) ?? tokens;
         }
 
+        internal static string GetApiBaseUrl(string domain)
+        {
+            domain = domain.Trim().ToLowerInvariant();
+            return domain == "tarkovtracker.org"
+                ? "https://api.tarkovtracker.org"
+                : $"https://{domain}/api/v2";
+        }
+
+        private static ITarkovTrackerAPI CreateAPI(string baseUrl)
+        {
+            var client = new HttpClient(new HttpClientHandler
+            {
+                AllowAutoRedirect = false,
+            })
+            {
+                BaseAddress = new Uri(baseUrl),
+            };
+            client.DefaultRequestHeaders.UserAgent.TryParseAdd($"{System.Reflection.Assembly.GetExecutingAssembly().GetName().Name} {System.Reflection.Assembly.GetExecutingAssembly().GetName().Version}");
+
+            return RestService.For<ITarkovTrackerAPI>(client);
+        }
+
         public static ITarkovTrackerAPI InitAPI()
         {
-            api = RestService.For<ITarkovTrackerAPI>($"https://{Properties.Settings.Default.tarkovTrackerDomain}/api/v2",
-                new RefitSettings {
-                    AuthorizationHeaderValueGetter = (rq, cr) => {
-                        return Task.Run<string>(() => {
-                            return GetToken(currentProfile ?? "");
-                        });
-                    },
-                }
-            );
-            api.Client.DefaultRequestHeaders.UserAgent.TryParseAdd($"{System.Reflection.Assembly.GetExecutingAssembly().GetName().Name} {System.Reflection.Assembly.GetExecutingAssembly().GetName().Version}");
+            currentApiBaseUrl = GetApiBaseUrl(Properties.Settings.Default.tarkovTrackerDomain);
+            usingLegacyOrgApi = false;
+            api = CreateAPI(currentApiBaseUrl);
+            clientGeneration++;
+            ResetValidationState();
             return api;
+        }
+
+        private static bool TryUseLegacyOrgAPI()
+        {
+            if (!Properties.Settings.Default.tarkovTrackerDomain.Equals("tarkovtracker.org", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            lock (apiSync)
+            {
+                if (usingLegacyOrgApi)
+                {
+                    return true;
+                }
+
+                currentApiBaseUrl = "https://tarkovtracker.org/api/v2";
+                usingLegacyOrgApi = true;
+                api = CreateAPI(currentApiBaseUrl);
+                clientGeneration++;
+                ResetValidationState();
+                return true;
+            }
+        }
+
+        private static bool IsTlsNegotiationFailure(Exception exception)
+        {
+            for (Exception? current = exception; current != null; current = current.InnerException)
+            {
+                if (current is AuthenticationException)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static async Task<TokenResponse> RequestTokenWithTlsFallback(string token)
+        {
+            try
+            {
+                return await api.TestToken(token);
+            }
+            catch (HttpRequestException ex) when (IsTlsNegotiationFailure(ex) && TryUseLegacyOrgAPI())
+            {
+                try
+                {
+                    return await api.TestToken(token);
+                }
+                catch (HttpRequestException fallbackException) when (IsTlsNegotiationFailure(fallbackException))
+                {
+                    throw new Exception("TarkovTracker.org could not establish a secure connection using either its TLS 1.3 API host or its Windows 10-compatible legacy endpoint.", fallbackException);
+                }
+            }
+        }
+
+        private static void ResetValidationState()
+        {
+            ValidToken = false;
+            Progress = new();
+            validatedClientGeneration = -1;
+            validatedProfile = "";
+            validatedToken = "";
         }
 
         public static string GetToken(string profileId)
         {
-            if (!tokens.ContainsKey(profileId))
-            {
-                return "";
-            }
-            return tokens[profileId];
+            return tokens.TryGetValue(profileId, out var token) ? NormalizeToken(token) : "";
         }
 
         public static void SetToken(string profileId, string token)
@@ -80,9 +159,14 @@ namespace TarkovMonitor
             {
                 throw new Exception("No PVP or PVE profile initialized, please launch Escape from Tarkov first");
             }
+            token = NormalizeToken(token);
             tokens[profileId] = token;
             Properties.Settings.Default.tarkovTrackerTokens = JsonSerializer.Serialize(tokens);
             Properties.Settings.Default.Save();
+            if (profileId == currentProfile && token != validatedToken)
+            {
+                ResetValidationState();
+            }
         }
 
         public static async Task<ProgressResponse> SetProfile(string profileId)
@@ -91,25 +175,88 @@ namespace TarkovMonitor
                 throw new Exception("Can't set PVP or PVE profile, please launch Escape from Tarkov and then restart this application");
             }
 
-            if (currentProfile == profileId)
-            {
-                return Progress;
-            }
             var newToken = GetToken(profileId);
-            var oldToken = GetToken(currentProfile);
             currentProfile = profileId;
-            if (oldToken == newToken)
+            if (!IsTokenFormatValid(newToken))
             {
+                ResetValidationState();
                 return Progress;
             }
-            if (newToken == "" || newToken.Length != 22)
+            if (ValidToken && validatedClientGeneration == clientGeneration && validatedProfile == profileId && validatedToken == newToken)
             {
-                ValidToken = false;
-                Progress = new();
+                validatedProfile = profileId;
                 return Progress;
             }
             await TestToken(newToken);
             return Progress;
+        }
+
+        internal static bool IsTokenFormatValid(string token)
+        {
+            token = NormalizeToken(token);
+            if (token.Length == 22 && !token.Any(char.IsWhiteSpace)) return true;
+
+            string[] prefixes = { "PVP_", "PVE_", "tt_" };
+            return prefixes.Any(prefix =>
+                token.StartsWith(prefix, StringComparison.Ordinal)
+                && token.Length > prefix.Length
+                && !token.Any(char.IsWhiteSpace));
+        }
+
+        private static string NormalizeToken(string? token)
+        {
+            return token?.Trim() ?? "";
+        }
+
+        private static string GetApiError(ApiException exception)
+        {
+            if (string.IsNullOrWhiteSpace(exception.Content))
+            {
+                return "";
+            }
+
+            try
+            {
+                return JsonSerializer.Deserialize<ApiErrorResponse>(exception.Content)?.error ?? "";
+            }
+            catch (JsonException)
+            {
+                return "";
+            }
+        }
+
+        private static Exception CreateApiException(ApiException exception, string operation)
+        {
+            var apiError = GetApiError(exception);
+            var detail = apiError == "" ? "" : $" The API reported: {apiError}.";
+            var apiHost = currentApiBaseUrl;
+
+            if (usingLegacyOrgApi
+                && (exception.StatusCode == HttpStatusCode.MovedPermanently
+                    || exception.StatusCode == HttpStatusCode.Redirect
+                    || exception.StatusCode == HttpStatusCode.TemporaryRedirect
+                    || exception.StatusCode == HttpStatusCode.PermanentRedirect))
+            {
+                return new Exception("TarkovTracker.org redirected its Windows 10-compatible API endpoint. Redirects are not followed because they remove the Authorization header; the API host must enable TLS 1.2 or TarkovMonitor must run on Windows 11.");
+            }
+
+            if (exception.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                ResetValidationState();
+                TokenInvalid?.Invoke(null, EventArgs.Empty);
+                return new Exception($"TarkovTracker authorization failed while attempting to {operation} at {apiHost}.{detail}");
+            }
+            if (exception.StatusCode == HttpStatusCode.Forbidden)
+            {
+                ResetValidationState();
+                TokenInvalid?.Invoke(null, EventArgs.Empty);
+                return new Exception($"The TarkovTracker token does not have permission to {operation}.{detail}");
+            }
+            if (exception.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                return new Exception($"Rate limited by the TarkovTracker API while attempting to {operation}.{detail}");
+            }
+            return new Exception($"TarkovTracker API returned HTTP {(int)exception.StatusCode} while attempting to {operation}.{detail}");
         }
 
         private static void SyncStoredStatus(string questId, TaskStatus status)
@@ -151,20 +298,12 @@ namespace TarkovMonitor
             }
             try
             {
-                await api.SetTaskStatus(questId, TaskStatusBody.From(status));
+                await api.SetTaskStatus(questId, TaskStatusBody.From(status), validatedToken);
                 SyncStoredStatus(questId, status);
             }
             catch (ApiException ex)
             {
-                if (ex.StatusCode == HttpStatusCode.Unauthorized)
-                {
-                    InvalidTokenException();
-                }
-                if (ex.StatusCode == HttpStatusCode.TooManyRequests)
-                {
-                    throw new Exception("Rate limited by Tarkov Tracker API");
-                }
-                throw new Exception($"Invalid TarkovTracker API response code: {ex.Message}");
+                throw CreateApiException(ex, "update task progress");
             }
             catch (Exception ex)
             {
@@ -231,10 +370,10 @@ namespace TarkovMonitor
 
         public static async Task<string> SetTaskStatuses(Dictionary<string, TaskStatus> statuses)
         {
-			if (!ValidToken)
-			{
-				throw new Exception("Invalid token");
-			}
+            if (!ValidToken)
+            {
+                throw new Exception("Invalid token");
+            }
             List<TaskStatusBody> body = new();
             foreach (var kvp in statuses)
             {
@@ -242,56 +381,40 @@ namespace TarkovMonitor
                 status.id = kvp.Key;
                 body.Add(status);
             }
-			try
-			{
-				await api.SetTaskStatuses(body);
+            try
+            {
+                await api.SetTaskStatuses(body, validatedToken);
                 foreach( var kvp in statuses)
                 {
                     SyncStoredStatus(kvp.Key, kvp.Value);
                 }
-			}
-			catch (ApiException ex)
-			{
-				if (ex.StatusCode == HttpStatusCode.Unauthorized)
-				{
-					InvalidTokenException();
-                }
-                if (ex.StatusCode == HttpStatusCode.TooManyRequests)
-                {
-                    throw new Exception("Rate limited by Tarkov Tracker API");
-                }
-                throw new Exception($"Invalid TarkovTracker API response code: {ex.Message}");
-			}
-			catch (Exception ex)
-			{
-				throw new Exception($"TarkovTracker API error: {ex.Message}");
-			}
-			return "success";
-		}
+            }
+            catch (ApiException ex)
+            {
+                throw CreateApiException(ex, "update task progress in a batch");
+            }
+            catch (Exception ex)
+            {
+                throw new Exception($"TarkovTracker API error: {ex.Message}");
+            }
+            return "success";
+        }
 
         public static async Task<ProgressResponse> GetProgress()
-		{
-			if (!ValidToken)
-			{
-				throw new Exception("Invalid token");
-			}
+        {
+            if (!ValidToken)
+            {
+                throw new Exception("Invalid token");
+            }
             try
             {
-                Progress = await api.GetProgress();
+                Progress = await api.GetProgress(validatedToken);
                 ProgressRetrieved?.Invoke(null, new EventArgs());
                 return Progress;
             }
             catch (ApiException ex)
             {
-                if (ex.StatusCode == HttpStatusCode.Unauthorized)
-                {
-                    InvalidTokenException();
-                }
-                if (ex.StatusCode == HttpStatusCode.TooManyRequests)
-                {
-                    throw new Exception("Rate limited by Tarkov Tracker API");
-                }
-                throw new Exception($"Invalid TarkovTracker response code: {ex.Message}");
+                throw CreateApiException(ex, "retrieve progress");
             }
             catch (Exception ex)
             {
@@ -301,47 +424,52 @@ namespace TarkovMonitor
 
         public static async Task<TokenResponse> TestToken(string apiToken)
         {
+            apiToken = NormalizeToken(apiToken);
+            TokenResponse response;
             try
             {
-                var response = await api.TestToken(apiToken);
-                if (response.permissions.Contains("WP"))
-                {
-                    ValidToken = true;
-                    GetProgress();
-                    TokenValidated?.Invoke(null, new EventArgs());
-                }
-                else
-                {
-                    Progress = new();
-                    ValidToken = false;
-                    TokenInvalid?.Invoke(null, new EventArgs());
-                }
-                return response;
+                response = await RequestTokenWithTlsFallback(apiToken);
             }
             catch (ApiException ex)
             {
-                if (ex.StatusCode == HttpStatusCode.Unauthorized)
-                {
-                    InvalidTokenException();
-                }
-                if (ex.StatusCode == HttpStatusCode.TooManyRequests)
-                {
-                    throw new Exception("Rate limited by Tarkov Tracker API");
-                }
-                throw new Exception($"Invalid TarkovTracker API response code: {ex.Message}");
+                ResetValidationState();
+                throw CreateApiException(ex, "inspect the token");
             }
             catch (Exception ex)
             {
+                ResetValidationState();
                 throw new Exception($"TarkovTracker API error: {ex.Message}");
             }
-        }
 
-        private static void InvalidTokenException()
-        {
-            Progress = new();
-            ValidToken = false;
-            TokenInvalid?.Invoke(null, new EventArgs());
-            throw new Exception("Tarkov Tracker API token is invalid");
+            if (!response.permissions.Contains("WP"))
+            {
+                ResetValidationState();
+                TokenInvalid?.Invoke(null, new EventArgs());
+                return response;
+            }
+
+            try
+            {
+                Progress = await api.GetProgress(apiToken);
+            }
+            catch (ApiException ex)
+            {
+                ResetValidationState();
+                throw CreateApiException(ex, "retrieve progress");
+            }
+            catch (Exception ex)
+            {
+                ResetValidationState();
+                throw new Exception($"TarkovTracker progress API error: {ex.Message}");
+            }
+
+            ValidToken = true;
+            validatedClientGeneration = clientGeneration;
+            validatedProfile = currentProfile;
+            validatedToken = apiToken;
+            ProgressRetrieved?.Invoke(null, new EventArgs());
+            TokenValidated?.Invoke(null, new EventArgs());
+            return response;
         }
 
         public static bool HasAirFilter()
@@ -368,6 +496,11 @@ namespace TarkovMonitor
         {
             public List<string> permissions { get; set; }
             public string token { get; set; }
+        }
+
+        private class ApiErrorResponse
+        {
+            public string error { get; set; } = "";
         }
 
         public class ProgressResponse

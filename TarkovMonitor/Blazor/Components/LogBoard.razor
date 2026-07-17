@@ -1,5 +1,6 @@
 ﻿@using Humanizer
 @inject LogRepository logRepository
+@implements IDisposable
 <MudStack Reverse="true" Justify="Justify.FlexStart" AlignItems="AlignItems.Center" Class="ma-3">
     @if (logRepository.Logs.Count == 0)
     {
@@ -7,7 +8,7 @@
     }else{
         @foreach (LogLine line in logRepository.Logs)
         {
-            <div class="">
+            <div class="" @key="line">
                 <div class="d-block">
                     <MudPaper Class="d-flex align-enter py-1 px-3 mud-theme-secondary" Elevation="0" Square>
                         <span class="my-auto" style="white-space: pre-wrap">
@@ -34,5 +35,10 @@
     private void LogAdded(object? sender, NewLogLineArgs e)
     {
         InvokeAsync(() => StateHasChanged());
+    }
+
+    public void Dispose()
+    {
+        logRepository.newLog -= LogAdded;
     }
 }

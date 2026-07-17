@@ -75,6 +75,7 @@
 
 	public void Dispose()
 	{
+		groupManager.GroupMemberChanged -= OnGroupMemberChanged;
 	}
 
 }

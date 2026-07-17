@@ -31,14 +31,14 @@ namespace TarkovMonitor
 
         public static void ClearData()
         {
-            Query("PRAGMA foreign_keys=off;");
-            var reader = Query("SELECT name FROM sqlite_master WHERE type='table';");
-            while (reader.Read())
+            var tableNames = new List<string>();
+            using (var reader = Query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"))
             {
-                var tableName = reader.GetString(0);
-                Query($"DELETE FROM {tableName};");
+                while (reader.Read()) tableNames.Add(reader.GetString(0));
             }
-            Query("PRAGMA foreign_keys=on;");
+            using var transaction = Connection.BeginTransaction();
+            foreach (var tableName in tableNames) ExecuteNonQuery($"DELETE FROM [{tableName}];", transaction: transaction);
+            transaction.Commit();
         }
 
         private static SQLiteDataReader Query(string query, Dictionary<string,object> parameters)
@@ -54,6 +54,16 @@ namespace TarkovMonitor
         private static SQLiteDataReader Query (string query)
         {
             return Query(query, new());
+        }
+
+        private static int ExecuteNonQuery(string query, Dictionary<string, object>? parameters = null, SQLiteTransaction? transaction = null)
+        {
+            using var command = new SQLiteCommand(query, Connection, transaction);
+            if (parameters != null)
+            {
+                foreach (var parameter in parameters) command.Parameters.AddWithValue($"@{parameter.Key}", parameter.Value);
+            }
+            return command.ExecuteNonQuery();
         }
 
         public static void AddFleaSale(FleaSoldMessageLogContent e, Profile profile)
@@ -80,11 +90,11 @@ namespace TarkovMonitor
                     "price", e.ReceivedItems.ElementAt(0).Value
                 },
             };
-            Query(sql, parameters);
+            ExecuteNonQuery(sql, parameters);
         }
         public static int GetTotalSales(string currency)
         {
-            var reader = Query("SELECT SUM(price) as total FROM flea_sales WHERE currency = @currency", new() { { "currency", currency } });
+            using var reader = Query("SELECT SUM(price) as total FROM flea_sales WHERE currency = @currency", new() { { "currency", currency } });
             while (reader.Read())
             {
                 if (reader.IsDBNull(0))
@@ -115,11 +125,11 @@ namespace TarkovMonitor
                     "raid_id", e.RaidInfo.RaidId
                 },
             };
-            Query(sql, parameters);
+            ExecuteNonQuery(sql, parameters);
         }
         public static int GetTotalRaids(string mapNameId)
         {
-            var reader = Query("SELECT COUNT(id) as total FROM raids WHERE map = @map", new() { { "map", mapNameId } });
+            using var reader = Query("SELECT COUNT(id) as total FROM raids WHERE map = @map", new() { { "map", mapNameId } });
             while (reader.Read())
             {
                 if (reader.IsDBNull(0))
@@ -133,7 +143,7 @@ namespace TarkovMonitor
         public static Dictionary<string, int> GetTotalRaidsPerMap(RaidType raidType)
         {
             Dictionary<string, int> mapTotals = new();
-            var reader = Query("SELECT map, COUNT(id) as total FROM raids WHERE raid_type = @raid_type GROUP BY map", new() { { "raid_type", raidType } });
+            using var reader = Query("SELECT map, COUNT(id) as total FROM raids WHERE raid_type = @raid_type GROUP BY map", new() { { "raid_type", raidType } });
             while (reader.Read())
             {
                 if (reader.IsDBNull(1))
@@ -161,7 +171,7 @@ namespace TarkovMonitor
             foreach (var tableName in db_tables)
             {
                 var profileIdFieldExists = false;
-                var result = Query($"PRAGMA table_info({tableName});");
+                using var result = Query($"PRAGMA table_info({tableName});");
                 while (result.Read())
                 {
                     for (int i = 0; i < result.FieldCount; i++)

@@ -2,6 +2,7 @@
 @using Humanizer
 @inject MessageLog messageLog
 @inject LocalizationService LocalizationService
+@implements IDisposable
 
 <MudDialog>
     <DialogContent>
@@ -60,26 +61,37 @@
     List<LogDetails>? breakpoints;
     Dictionary<string, TarkovMonitor.TaskStatus> TaskStatuses = new();
     bool SubmitDisabled { get; set; } = true;
+    CancellationTokenSource breakpointCancellation = new();
 
     protected override void OnInitialized()
     {
         base.OnInitialized();
-        Task.Run(GetBreakPoints);
-
-        Properties.Settings.Default.PropertyChanged += (object? sender, PropertyChangedEventArgs e) =>
-        {
-            if (e.PropertyName == "customLogsPath")
-            {
-                customWatcher.LogsPath = Properties.Settings.Default.customLogsPath;
-                Task.Run(GetBreakPoints);
-            }
-        };
+        Properties.Settings.Default.PropertyChanged += Settings_PropertyChanged;
+        _ = RefreshBreakpointsAsync();
     }
 
-    private void GetBreakPoints()
+    private void Settings_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        breakpoints = customWatcher.GetLogBreakpoints(GameWatcher.CurrentProfile.Id);
-        InvokeAsync(() => StateHasChanged());
+        if (e.PropertyName != "customLogsPath") return;
+        customWatcher.LogsPath = Properties.Settings.Default.customLogsPath;
+        _ = RefreshBreakpointsAsync();
+    }
+
+    private async Task RefreshBreakpointsAsync()
+    {
+        breakpointCancellation.Cancel();
+        breakpointCancellation.Dispose();
+        breakpointCancellation = new CancellationTokenSource();
+        var cancellation = breakpointCancellation.Token;
+        try
+        {
+            var result = await Task.Run(
+                () => customWatcher.GetLogBreakpoints(GameWatcher.CurrentProfile.Id), cancellation);
+            if (cancellation.IsCancellationRequested) return;
+            breakpoints = result;
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (OperationCanceledException) { }
     }
 
     void Cancel() => MudDialog.Cancel();
@@ -112,7 +124,6 @@
             };
             customWatcher.ProcessLogsFromBreakpoint(selectedBreakpoint);
             GameWatcher.CurrentProfile = currentProfile;
-            customWatcher.TaskModified -= UpdateTaskStatus;
             foreach (var kvp in TaskStatuses)
             {
                 if (kvp.Value == TarkovMonitor.TaskStatus.Started)
@@ -157,6 +168,7 @@
         }
         finally
         {
+            customWatcher.TaskModified -= UpdateTaskStatus;
             GameWatcher.ReadingPastLogs = false;
         }
         try
@@ -177,5 +189,14 @@
     private void UpdateTaskStatus(object? sender, LogContentEventArgs<TaskStatusMessageLogContent> e)
     {
         TaskStatuses[e.LogContent.TaskId] = e.LogContent.Status;
+    }
+
+    public void Dispose()
+    {
+        Properties.Settings.Default.PropertyChanged -= Settings_PropertyChanged;
+        breakpointCancellation.Cancel();
+        breakpointCancellation.Dispose();
+        customWatcher.TaskModified -= UpdateTaskStatus;
+        customWatcher.Dispose();
     }
 }

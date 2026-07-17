@@ -6,8 +6,9 @@ using System.Timers;
 
 namespace TarkovMonitor
 {
-    public class MonitorMessage
+    public class MonitorMessage : IDisposable
     {
+        private bool disposed;
         public string Message { get; set; }
         public DateTime Time { get; set; } = DateTime.Now;
         public string Type { get; set; } = "";
@@ -18,30 +19,34 @@ namespace TarkovMonitor
         public MonitorMessage(string message)
         {
             Message = message;
-            Buttons.CollectionChanged += (object? sender, NotifyCollectionChangedEventArgs e) => {
-                if (e.Action == NotifyCollectionChangedAction.Add)
+            Buttons.CollectionChanged += Buttons_CollectionChanged;
+        }
+
+        private void Buttons_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        {
+            if (e.Action == NotifyCollectionChangedAction.Add)
+            {
+                if (e.NewItems == null)
                 {
-                    if (e.NewItems == null)
-                    {
-                        return;
-                    }
-                    foreach (MonitorMessageButton button in e.NewItems.Cast<MonitorMessageButton>().ToList())
-                    {
-                        button.Expired += ButtonExpired;
-                    }
+                    return;
                 }
-                if (e.Action == NotifyCollectionChangedAction.Remove)
+                foreach (MonitorMessageButton button in e.NewItems.Cast<MonitorMessageButton>())
                 {
-                    if (e.OldItems == null)
-                    {
-                        return;
-                    }
-                    foreach (MonitorMessageButton button in e.OldItems.Cast<MonitorMessageButton>().ToList())
-                    {
-                        button.Expired -= ButtonExpired;
-                    }
+                    button.Expired += ButtonExpired;
                 }
-            };
+            }
+            if (e.Action == NotifyCollectionChangedAction.Remove)
+            {
+                if (e.OldItems == null)
+                {
+                    return;
+                }
+                foreach (MonitorMessageButton button in e.OldItems.Cast<MonitorMessageButton>())
+                {
+                    button.Expired -= ButtonExpired;
+                    button.Dispose();
+                }
+            }
         }
         public MonitorMessage(string message, string? type = "", string? url = "") : this(message)
         {
@@ -71,9 +76,25 @@ namespace TarkovMonitor
             }
             Buttons.Remove((MonitorMessageButton)sender);
         }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+
+            Buttons.CollectionChanged -= Buttons_CollectionChanged;
+            foreach (var button in Buttons)
+            {
+                button.Expired -= ButtonExpired;
+                button.Dispose();
+            }
+            Buttons.Clear();
+            Selects.Clear();
+            OnClick = null;
+        }
     }
 
-    public class MonitorMessageButton
+    public class MonitorMessageButton : IDisposable
     {
         public string Text { get; set; }
         public string Icon { get; set; } = "";
@@ -91,11 +112,7 @@ namespace TarkovMonitor
             set
             {
                 timeout = value;
-                if (buttonTimer != null)
-                {
-                    buttonTimer.Stop();
-                    buttonTimer.Dispose();
-                }
+                DisposeTimer();
                 if (value == null || value == 0)
                 {
                     buttonTimer = null;
@@ -103,13 +120,10 @@ namespace TarkovMonitor
                 else
                 {
                     buttonTimer = new(timeout ?? 0) {
-                        AutoReset = true,
+                        AutoReset = false,
                         Enabled = true,
                     };
-                    buttonTimer.Elapsed += (object? sender, ElapsedEventArgs e) =>
-                    {
-                        Expired?.Invoke(this, e);
-                    };
+                    buttonTimer.Elapsed += ButtonTimer_Elapsed;
 
                 }
             }
@@ -124,8 +138,32 @@ namespace TarkovMonitor
         public MonitorMessageButton(string text, string icon = "") : this(text, null, icon) { }
         public void Expire()
         {
-            buttonTimer?.Stop();
+            DisposeTimer();
             Expired?.Invoke(this, new());
+        }
+
+        private void ButtonTimer_Elapsed(object? sender, ElapsedEventArgs e)
+        {
+            DisposeTimer();
+            Expired?.Invoke(this, e);
+        }
+
+        private void DisposeTimer()
+        {
+            var timer = buttonTimer;
+            buttonTimer = null;
+            if (timer == null) return;
+
+            timer.Elapsed -= ButtonTimer_Elapsed;
+            timer.Stop();
+            timer.Dispose();
+        }
+
+        public void Dispose()
+        {
+            DisposeTimer();
+            Expired = null;
+            OnClick = null;
         }
     }
 

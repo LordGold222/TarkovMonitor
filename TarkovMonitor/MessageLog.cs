@@ -25,19 +25,19 @@ namespace TarkovMonitor
         }
     }
 
-    internal class MessageLog
+    internal class MessageLog : IDisposable
     {
+        private const int MaximumMessages = 250;
         public event NewLogMessage newMessage = delegate { };
+        private readonly BoundedHistory<MonitorMessage> messages = new(
+            MaximumMessages,
+            itemEvicted: message => message.Dispose());
 
-        public MessageLog()
-        {
-            Messages = new List<MonitorMessage>();
-        }
-        public List<MonitorMessage> Messages { get; set; }
+        public IReadOnlyList<MonitorMessage> Messages => messages.Snapshot;
         
         public void AddMessage(MonitorMessage message)
         {
-            Messages.Add(message);
+            messages.Add(message);
 
             // Throw event to let watchers know something has changed
             newMessage(this, new NewLogMessageArgs(message));
@@ -46,10 +46,12 @@ namespace TarkovMonitor
         public void AddMessage(string message, string? type = "", string? url = null)
         {
             var monMessage = new MonitorMessage(message, type, url);
-            Messages.Add(monMessage);
+            messages.Add(monMessage);
 
             // Throw event to let watchers know something has changed
             newMessage(this, new NewLogMessageArgs(monMessage));
         }
+
+        public void Dispose() => messages.Clear();
     }
 }

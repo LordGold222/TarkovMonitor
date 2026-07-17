@@ -58,6 +58,12 @@ namespace TarkovMonitor
             }
         }
 
+        public static void Shutdown()
+        {
+            updateCheckTimer.Stop();
+            updateCheckTimer.Elapsed -= UpdateCheckTimer_Elapsed;
+        }
+
         public class ReleaseData
         {
             public string tag_name { get; set; }

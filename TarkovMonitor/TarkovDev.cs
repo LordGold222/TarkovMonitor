@@ -61,7 +61,9 @@ namespace TarkovMonitor
 
         public static List<Task> Tasks { get; private set; } = new();
         public static List<Map> Maps { get; private set; } = new();
+        public static event EventHandler? MapsUpdated;
         public static List<Item> Items { get; private set; } = new();
+        private static IReadOnlyDictionary<string, Item> ItemsById { get; set; } = new Dictionary<string, Item>();
         public static List<Trader> Traders { get; private set; } = new();
         public static List<HideoutStation> Stations { get; private set; } = new();
         public static List<PlayerLevel> PlayerLevels { get; private set; } = new();
@@ -154,12 +156,14 @@ namespace TarkovMonitor
         {
             var response = await JsonApiRequest<MapsResponse>($"{GameWatcher.CurrentProfile.Type.ToString().ToLower()}/maps", Properties.Settings.Default.language);
             Maps = response.data.maps.Values.ToList();
+            MapsUpdated?.Invoke(null, EventArgs.Empty);
             return Maps;
         }
         public async static Task<List<Item>> GetItems()
         {
             var response = await JsonApiRequest<ItemsResponse>($"{GameWatcher.CurrentProfile.Type.ToString().ToLower()}/items", Properties.Settings.Default.language);
             Items = response.data.items.Values.ToList();
+            ItemsById = Items.ToDictionary(item => item.id);
             foreach (var item in Items)
             {
                 if (item.types.Contains("gun"))
@@ -182,6 +186,8 @@ namespace TarkovMonitor
             ScavCooldownBaseValues[GameWatcher.CurrentProfile.Type] = response.data.settings.scavCooldownSeconds;
             return Items;
         }
+
+        public static Item? FindItem(string id) => ItemsById.TryGetValue(id, out var item) ? item : null;
         public async static Task<List<Trader>> GetTraders()
         {
             var response = await JsonApiRequest<TradersResponse>($"{GameWatcher.CurrentProfile.Type.ToString().ToLower()}/traders", Properties.Settings.Default.language);
@@ -315,8 +321,15 @@ namespace TarkovMonitor
 
         public static void StartAutoUpdates()
         {
-            updateTimer.Enabled = true;
+            updateTimer.Elapsed -= UpdateTimer_Elapsed;
             updateTimer.Elapsed += UpdateTimer_Elapsed;
+            updateTimer.Enabled = true;
+        }
+
+        public static void StopAutoUpdates()
+        {
+            updateTimer.Stop();
+            updateTimer.Elapsed -= UpdateTimer_Elapsed;
         }
 
         private static void UpdateTimer_Elapsed(object? sender, System.Timers.ElapsedEventArgs e)
@@ -383,11 +396,34 @@ namespace TarkovMonitor
             public string normalizedName { get; set; }
             public string scenePath { get; set; }
             public List<BossSpawn> bosses { get; set; }
+            public List<MapExtract> extracts { get; set; } = new();
+            public List<MapTransit> transits { get; set; } = new();
+            public List<MapHazard> hazards { get; set; } = new();
+            public List<MapBtrStop> btrStops { get; set; } = new();
             public bool HasGoons()
             {
                 List<string> goons = new() { "bossKnight", "followerBigPipe", "followerBirdEye" };
                 return bosses.Any(spawn => goons.Contains(spawn.mob) || spawn.escorts.Any(e => goons.Contains(e.mob)));
             }
+        }
+        public class MapMarker
+        {
+            public string id { get; set; } = "";
+            public string name { get; set; } = "";
+            public Position position { get; set; } = new();
+            public List<Position> outline { get; set; } = new();
+            public float? top { get; set; }
+            public float? bottom { get; set; }
+        }
+        public class MapExtract : MapMarker { public string faction { get; set; } = "shared"; }
+        public class MapTransit : MapMarker { public string description { get; set; } = ""; }
+        public class MapHazard : MapMarker { public string hazardType { get; set; } = ""; }
+        public class MapBtrStop
+        {
+            public string name { get; set; } = "";
+            public float x { get; set; }
+            public float y { get; set; }
+            public float z { get; set; }
         }
         public class BossEscort
         {
