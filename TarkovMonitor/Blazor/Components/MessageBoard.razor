@@ -114,7 +114,7 @@
             FileName = url,
 			UseShellExecute = true,
 		};
-        Process.Start(psi);
+        using var process = Process.Start(psi);
     }
 
     private void RefreshCallback(object? state)
@@ -125,6 +125,10 @@
     private void MessageAdded(object? sender, NewLogMessageArgs e)
     {
         InvokeAsync(() => StateHasChanged());
+        if (!e.ShowNotification)
+        {
+            return;
+        }
         var severity = Severity.Info;
         if (e.Message.Type == "quest" && GameWatcher.ReadingPastLogs)
         {

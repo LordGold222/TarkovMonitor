@@ -11,8 +11,6 @@ namespace TarkovMonitor
 
 		public static string CustomSoundsPath => Path.Join(AppDataFolder, "..", "sounds");
 		private static Dictionary<string, bool> customSounds = new();
-		private static readonly Dictionary<string, byte[]> soundCache = new();
-		private static readonly object cacheLock = new();
         public static string SoundPath(string key)
         {
             return Path.Join(CustomSoundsPath, $"{key}.mp3");
@@ -26,7 +24,6 @@ namespace TarkovMonitor
             string customPath = SoundPath(key);
             File.Copy(path, customPath);
             customSounds[key] = true;
-            lock (cacheLock) soundCache.Remove(key);
         }
         public static void RemoveCustomSound(string key)
         {
@@ -40,7 +37,6 @@ namespace TarkovMonitor
             }
             File.Delete(SoundPath(key));
             customSounds[key] = false;
-            lock (cacheLock) soundCache.Remove(key);
         }
         public static bool IsCustom(string key)
         {
@@ -52,20 +48,24 @@ namespace TarkovMonitor
         }
         public static async Task Play(string key)
         {
-            byte[]? resource;
-            lock (cacheLock) soundCache.TryGetValue(key, out resource);
-            if (resource == null)
+            Stream stream;
+            if (IsCustom(key))
             {
-                resource = IsCustom(key) ? await File.ReadAllBytesAsync(SoundPath(key)) : null;
-                resource ??= Properties.Resources.ResourceManager.GetObject(key) as byte[];
-                if (resource != null)
-                {
-                    lock (cacheLock) soundCache[key] = resource;
-                }
+                stream = new FileStream(
+                    SoundPath(key),
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read,
+                    4096,
+                    FileOptions.SequentialScan);
             }
-            if (resource == null) throw new Exception($"Could not load resource for {key}");
-
-            using Stream stream = new MemoryStream(resource, writable: false);
+            else
+            {
+                var resource = Properties.Resources.ResourceManager.GetObject(key) as byte[];
+                if (resource == null) throw new Exception($"Could not load resource for {key}");
+                stream = new MemoryStream(resource, writable: false);
+            }
+            using var ownedStream = stream;
             using var reader = new Mp3FileReader(stream);
             using var waveOut = new WaveOut { DeviceNumber = Properties.Settings.Default.notificationsDevice };
             var completion = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);

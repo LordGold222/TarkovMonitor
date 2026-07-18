@@ -216,6 +216,7 @@ namespace TarkovMonitor
     }
     public class FleaSoldMessageLogContent : SystemChatMessageLogContent
     {
+        private Dictionary<string, int>? receivedItems;
         public string Buyer
         {
             get
@@ -241,6 +242,7 @@ namespace TarkovMonitor
         {
             get
             {
+                if (receivedItems != null) return receivedItems;
                 Dictionary<string, int> items = new();
                 foreach (var item in message.items.data)
                 {
@@ -253,7 +255,7 @@ namespace TarkovMonitor
                     }
 					items.Add(item._tpl, item.upd?.StackObjectsCount ?? 1);
                 }
-                return items;
+                return receivedItems = items;
             }
         }
         public new FleaMarketSoldChatMessage message { get; set; }

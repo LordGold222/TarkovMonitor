@@ -16,10 +16,10 @@ namespace TarkovMonitor
         private TimeSpan RunThroughRemainingTime;
         private TimeSpan TimeInRaidTime;
         private TimeSpan ScavCooldownTime;
-        private DateTime? RaidStartTime;
-        private System.Threading.Timer timerRaid;
-        private System.Threading.Timer timerRunThrough;
-        private System.Threading.Timer timerScavCooldown;
+        private DateTimeOffset? raidStartedAt;
+        private DateTimeOffset? runThroughEndsAt;
+        private DateTimeOffset? scavCooldownEndsAt;
+        private readonly System.Threading.Timer timer;
         private CancellationTokenSource cancellationTokenSource = new();
         private readonly GameWatcher eft;
 
@@ -37,9 +37,7 @@ namespace TarkovMonitor
             this.eft.RaidStarted += Eft_RaidStarted;
             this.eft.RaidEnded += Eft_RaidEnded;
 
-            timerRaid = new System.Threading.Timer(TimerRaid_Elapsed, null, Timeout.Infinite, 1000);
-            timerRunThrough = new System.Threading.Timer(TimerRunThrough_Elapsed, null, Timeout.Infinite, 1000);
-            timerScavCooldown = new System.Threading.Timer(timerScavCooldown_Elapsed, null, Timeout.Infinite, 1000);
+            timer = new System.Threading.Timer(TimerElapsed, null, Timeout.Infinite, Timeout.Infinite);
         }
 
         private void TarkovTracker_ProgressRetrieved(object? sender, EventArgs e)
@@ -56,9 +54,9 @@ namespace TarkovMonitor
 
             TimeInRaidTime = TimeSpan.Zero;
             RunThroughRemainingTime = Properties.Settings.Default.runthroughTime;
-
-            timerRaid.Change(0, 1000);
-            timerRunThrough.Change(0, 1000);
+            raidStartedAt = DateTimeOffset.UtcNow;
+            runThroughEndsAt = raidStartedAt + RunThroughRemainingTime;
+            ScheduleTick(0);
 
             RaidTimerChanged?.Invoke(this, new TimerChangedEventArgs()
             {
@@ -75,16 +73,17 @@ namespace TarkovMonitor
         private void Eft_RaidEnded(object? sender, RaidInfoEventArgs e)
         {
             RunThroughRemainingTime = TimeSpan.Zero;
-            timerRunThrough.Change(Timeout.Infinite, Timeout.Infinite);
-            timerRaid.Change(Timeout.Infinite, Timeout.Infinite);
+            raidStartedAt = null;
+            runThroughEndsAt = null;
 
             Debug.WriteLine($"Eft_RaidEnded: {e.RaidInfo.RaidType}");
 
             if (!e.RaidInfo.Reconnected && (e.RaidInfo.RaidType == RaidType.Scav || e.RaidInfo.RaidType == RaidType.PVE))
             {
                 ScavCooldownTime = TimeSpan.FromSeconds(TarkovDev.ScavCooldownSeconds());
-                timerScavCooldown.Change(0, 1000);
+                scavCooldownEndsAt = DateTimeOffset.UtcNow + ScavCooldownTime;
             }
+            ScheduleTick(0);
 
             RunThroughTimerChanged?.Invoke(this, new TimerChangedEventArgs()
             {
@@ -97,58 +96,43 @@ namespace TarkovMonitor
             });
         }
 
-        private void TimerRaid_Elapsed(object state)
+        private void TimerElapsed(object? state)
         {
             if (cancellationTokenSource.IsCancellationRequested)
                 return;
 
-            TimeInRaidTime += TimeSpan.FromSeconds(1);
-
-            RaidTimerChanged?.Invoke(this, new TimerChangedEventArgs()
+            var now = DateTimeOffset.UtcNow;
+            if (raidStartedAt is { } raidStart)
             {
-                TimerValue = TimeInRaidTime
-            });
+                TimeInRaidTime = now - raidStart;
+                RaidTimerChanged?.Invoke(this, new TimerChangedEventArgs { TimerValue = TimeInRaidTime });
+            }
+
+            if (runThroughEndsAt is { } runThroughEnd)
+            {
+                RunThroughRemainingTime = MaxZero(runThroughEnd - now);
+                if (RunThroughRemainingTime == TimeSpan.Zero) runThroughEndsAt = null;
+                RunThroughTimerChanged?.Invoke(this, new TimerChangedEventArgs { TimerValue = RunThroughRemainingTime });
+            }
+
+            if (scavCooldownEndsAt is { } scavEnd)
+            {
+                ScavCooldownTime = MaxZero(scavEnd - now);
+                if (ScavCooldownTime == TimeSpan.Zero) scavCooldownEndsAt = null;
+                ScavCooldownTimerChanged?.Invoke(this, new TimerChangedEventArgs { TimerValue = ScavCooldownTime });
+            }
+
+            ScheduleTick(1000);
         }
 
-        private void TimerRunThrough_Elapsed(object state)
+        private static TimeSpan MaxZero(TimeSpan value) => value > TimeSpan.Zero ? value : TimeSpan.Zero;
+
+        private void ScheduleTick(int delay)
         {
-            if (cancellationTokenSource.IsCancellationRequested)
-                return;
-
-            if (RunThroughRemainingTime > TimeSpan.Zero)
-            {
-                RunThroughRemainingTime -= TimeSpan.FromSeconds(1);
-            }
+            if (raidStartedAt != null || runThroughEndsAt != null || scavCooldownEndsAt != null)
+                timer.Change(delay, Timeout.Infinite);
             else
-            {
-                timerRunThrough.Change(Timeout.Infinite, Timeout.Infinite);
-            }
-
-            RunThroughTimerChanged?.Invoke(this, new TimerChangedEventArgs()
-            {
-                TimerValue = RunThroughRemainingTime
-            });
-        }
-
-        private void timerScavCooldown_Elapsed(object state)
-        {
-            if (cancellationTokenSource.IsCancellationRequested)
-                return;
-
-            if (ScavCooldownTime > TimeSpan.Zero)
-            {
-                ScavCooldownTime -= TimeSpan.FromSeconds(1);
-            }
-            else
-            {
-                timerScavCooldown.Change(Timeout.Infinite, Timeout.Infinite);
-                ScavCooldownTime = TimeSpan.FromSeconds(TarkovDev.ScavCooldownSeconds());
-            }
-
-            ScavCooldownTimerChanged?.Invoke(this, new TimerChangedEventArgs()
-            {
-                TimerValue = ScavCooldownTime
-            });
+                timer.Change(Timeout.Infinite, Timeout.Infinite);
         }
 
         public void Dispose()
@@ -157,9 +141,7 @@ namespace TarkovMonitor
             TarkovTracker.ProgressRetrieved -= TarkovTracker_ProgressRetrieved;
             eft.RaidStarted -= Eft_RaidStarted;
             eft.RaidEnded -= Eft_RaidEnded;
-            timerRaid.Dispose();
-            timerRunThrough.Dispose();
-            timerScavCooldown.Dispose();
+            timer.Dispose();
             cancellationTokenSource.Dispose();
         }
     }

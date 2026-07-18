@@ -87,7 +87,7 @@ class Splash : Form
         {
             // Start the process with the info we specified.
             // Call WaitForExit and then the using statement will close.
-            var exeProcess = Process.Start(startInfo);
+            using var exeProcess = Process.Start(startInfo);
             exeProcess?.WaitForExit();
         }
         catch (Exception)

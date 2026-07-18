@@ -17,10 +17,9 @@
             {
                 timersManager.RunThroughTimerChanged -= RunthroughTimer_Changed;
                 timersManager.ScavCooldownTimerChanged -= ScavCooldownTimer_Changed;
-                TarkovDev.StopAutoUpdates();
                 UpdateCheck.Shutdown();
                 SocketClient.Shutdown();
-                mapOverlayForm?.Dispose();
+                mapOverlayController?.Dispose();
                 serviceProvider?.Dispose();
                 messageLog.Dispose();
                 components?.Dispose();

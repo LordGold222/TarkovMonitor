@@ -49,7 +49,7 @@ namespace TarkovMonitor
         {
             lock (sync)
             {
-                var itemWeight = Math.Max(0, getWeight(item));
+                var itemWeight = Math.Min(maximumWeight, Math.Max(0, getWeight(item)));
                 while (count > 0 &&
                     (count == items.Length || totalWeight + itemWeight > maximumWeight))
                 {
@@ -60,6 +60,19 @@ namespace TarkovMonitor
                 items[index] = item;
                 count++;
                 totalWeight += itemWeight;
+                snapshot = null;
+            }
+        }
+
+        public void ItemChanged()
+        {
+            lock (sync)
+            {
+                totalWeight = 0;
+                for (var i = 0; i < count; i++)
+                    totalWeight += Math.Min(maximumWeight,
+                        Math.Max(0, getWeight(items[(start + i) % items.Length]!)));
+                while (count > 1 && totalWeight > maximumWeight) EvictOldest();
                 snapshot = null;
             }
         }
@@ -79,7 +92,7 @@ namespace TarkovMonitor
             items[start] = default;
             start = (start + 1) % items.Length;
             count--;
-            totalWeight -= Math.Max(0, getWeight(item));
+            totalWeight -= Math.Min(maximumWeight, Math.Max(0, getWeight(item)));
             itemEvicted?.Invoke(item);
             snapshot = null;
         }

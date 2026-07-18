@@ -49,6 +49,7 @@
     protected override void OnInitialized()
     {
         base.OnInitialized();
+        snapshot = TarkovMonitor.Stats.GetSnapshot();
     }
 
     protected override void OnParametersSet()
@@ -75,12 +76,16 @@
         //{ "5696686a4bdc2da3298b456a", "en-US" },
         //{ "569668774bdc2da2298b4568", "de-DE" },
     };
+    private StatsSnapshot snapshot = new(
+        new Dictionary<string, int>(),
+        new Dictionary<string, int>());
 
     private RenderFragment GetSales(string currId, string formatCode)
     {
         return (builder) =>
         {
-            builder.AddContent(0, TarkovMonitor.Stats.GetTotalSales(currId).ToString("C0", System.Globalization.CultureInfo.CreateSpecificCulture(formatCode)));
+            snapshot.Sales.TryGetValue(currId, out var total);
+            builder.AddContent(0, total.ToString("C0", System.Globalization.CultureInfo.CreateSpecificCulture(formatCode)));
         };
     }
 
@@ -88,7 +93,8 @@
     {
         return (builder) =>
         {
-            builder.AddContent(0, TarkovMonitor.Stats.GetTotalRaids(mapNameId).ToString());
+            snapshot.Raids.TryGetValue(mapNameId, out var total);
+            builder.AddContent(0, total.ToString());
         };
     }
 

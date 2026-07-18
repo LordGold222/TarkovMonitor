@@ -55,7 +55,7 @@
 
     private void OpenLogsFolder()
     {
-        Process.Start("explorer.exe", eft.CurrentLogsFolder);
+        using var process = Process.Start("explorer.exe", eft.CurrentLogsFolder);
     }
 
     protected override void OnInitialized()

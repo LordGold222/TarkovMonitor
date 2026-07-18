@@ -23,19 +23,29 @@ internal sealed class AutomaticScreenshotService : IDisposable
         gameWatcher.RaidEnded += RaidEnded;
         gameWatcher.RaidExited += RaidExited;
         Properties.Settings.Default.PropertyChanged += SettingsChanged;
-        timer = new(_ => Tick(), null, 500, 500);
+        timer = new(_ => Tick(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
     internal void Tick()
     {
-        if (disposed || !raidActive || !Properties.Settings.Default.automaticScreenshotsEnabled ||
-            binding is null || !IsEscapeFromTarkovForeground())
+        if (disposed || !raidActive)
         {
+            return;
+        }
+        if (!Properties.Settings.Default.automaticScreenshotsEnabled || binding is null)
+        {
+            ScheduleTimer(1000);
+            return;
+        }
+        if (!gameWatcher.IsGameForeground())
+        {
+            ScheduleTimer(500);
             return;
         }
         var now = clock.ElapsedMilliseconds;
         if (now < Interlocked.Read(ref nextCapture))
         {
+            ScheduleTimer((int)Math.Clamp(Interlocked.Read(ref nextCapture) - now, 1, int.MaxValue));
             return;
         }
         binding.Send();
@@ -46,16 +56,18 @@ internal sealed class AutomaticScreenshotService : IDisposable
     {
         raidActive = true;
         Interlocked.Exchange(ref nextCapture, 0);
+        ScheduleTimer(0);
     }
 
-    private void RaidEnded(object? sender, RaidInfoEventArgs e) => raidActive = false;
-    private void RaidExited(object? sender, RaidExitedEventArgs e) => raidActive = false;
+    private void RaidEnded(object? sender, RaidInfoEventArgs e) => Stop();
+    private void RaidExited(object? sender, RaidExitedEventArgs e) => Stop();
 
     private void SettingsChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is "automaticScreenshotsEnabled" or "automaticScreenshotIntervalSeconds")
         {
             Interlocked.Exchange(ref nextCapture, 0);
+            if (raidActive) ScheduleTimer(0);
         }
     }
 
@@ -68,22 +80,15 @@ internal sealed class AutomaticScreenshotService : IDisposable
     {
         var seconds = Math.Clamp(Properties.Settings.Default.automaticScreenshotIntervalSeconds, 5, 300);
         Interlocked.Exchange(ref nextCapture, now + seconds * 1000L);
+        ScheduleTimer(seconds * 1000);
     }
 
-    private static bool IsEscapeFromTarkovForeground()
+    private void ScheduleTimer(int delay) => timer.Change(delay, Timeout.Infinite);
+
+    private void Stop()
     {
-        var foreground = GetForegroundWindow();
-        if (foreground == IntPtr.Zero) return false;
-        GetWindowThreadProcessId(foreground, out var processId);
-        try
-        {
-            return Process.GetProcessById((int)processId).ProcessName.Equals(
-                "EscapeFromTarkov", StringComparison.OrdinalIgnoreCase);
-        }
-        catch
-        {
-            return false;
-        }
+        raidActive = false;
+        timer.Change(Timeout.Infinite, Timeout.Infinite);
     }
 
     public void Dispose()
@@ -98,16 +103,15 @@ internal sealed class AutomaticScreenshotService : IDisposable
         Properties.Settings.Default.PropertyChanged -= SettingsChanged;
     }
 
-    [DllImport("user32.dll")]
-    private static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 }
 
 internal sealed class ScreenshotKeyBinding
 {
-    private readonly ushort[] keys;
-    private ScreenshotKeyBinding(ushort[] keys) => this.keys = keys;
+    private readonly INPUT[] inputs;
+    private ScreenshotKeyBinding(ushort[] keys)
+    {
+        inputs = keys.Select(KeyDown).Concat(keys.Reverse().Select(KeyUp)).ToArray();
+    }
 
     public static ScreenshotKeyBinding? TryParse(JsonNode settings)
     {
@@ -150,10 +154,7 @@ internal sealed class ScreenshotKeyBinding
 
     public void Send()
     {
-        var inputs = new List<INPUT>();
-        inputs.AddRange(keys.Select(KeyDown));
-        inputs.AddRange(keys.Reverse().Select(KeyUp));
-        SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<INPUT>());
+        SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
     }
 
     private static INPUT KeyDown(ushort key) => KeyboardInput(key, 0);

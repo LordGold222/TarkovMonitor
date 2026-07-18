@@ -12,6 +12,7 @@ namespace TarkovMonitor
     public class NewLogMessageArgs : EventArgs
     {
         public MonitorMessage Message { get; set; }
+        public bool ShowNotification { get; }
         private string type
         {
             get
@@ -19,24 +20,45 @@ namespace TarkovMonitor
                 return Message.Type;
             }
         }
-        public NewLogMessageArgs(MonitorMessage message)
+        public NewLogMessageArgs(MonitorMessage message, bool showNotification = true)
         {
             Message = message;
+            ShowNotification = showNotification;
         }
     }
 
     internal class MessageLog : IDisposable
     {
         private const int MaximumMessages = 250;
+        private const int MaximumCharacters = 250_000;
+        private readonly object sync = new();
+        private readonly Dictionary<string, MonitorMessage> keyedMessages = new();
         public event NewLogMessage newMessage = delegate { };
-        private readonly BoundedHistory<MonitorMessage> messages = new(
-            MaximumMessages,
-            itemEvicted: message => message.Dispose());
+        private readonly BoundedHistory<MonitorMessage> messages;
+
+        public MessageLog()
+        {
+            messages = new(
+                MaximumMessages,
+                MaximumCharacters,
+                message => message.Message.Length,
+                itemEvicted: message =>
+                {
+                    lock (sync)
+                    {
+                        var key = keyedMessages.FirstOrDefault(pair =>
+                            ReferenceEquals(pair.Value, message)).Key;
+                        if (key != null) keyedMessages.Remove(key);
+                    }
+                    message.Dispose();
+                });
+        }
 
         public IReadOnlyList<MonitorMessage> Messages => messages.Snapshot;
         
         public void AddMessage(MonitorMessage message)
         {
+            message.Message = Limit(message.Message);
             messages.Add(message);
 
             // Throw event to let watchers know something has changed
@@ -45,13 +67,51 @@ namespace TarkovMonitor
 
         public void AddMessage(string message, string? type = "", string? url = null)
         {
-            var monMessage = new MonitorMessage(message, type, url);
+            var monMessage = new MonitorMessage(Limit(message), type, url);
             messages.Add(monMessage);
 
             // Throw event to let watchers know something has changed
             newMessage(this, new NewLogMessageArgs(monMessage));
         }
 
-        public void Dispose() => messages.Clear();
+        public void UpsertMessage(string key, string message, string? type = "", bool notifyOnCreate = true)
+        {
+            message = Limit(message);
+            MonitorMessage monitorMessage;
+            bool created;
+            lock (sync)
+            {
+                created = !keyedMessages.TryGetValue(key, out monitorMessage!);
+                if (created)
+                {
+                    monitorMessage = new MonitorMessage(message, type);
+                    keyedMessages[key] = monitorMessage;
+                    messages.Add(monitorMessage);
+                }
+                else
+                {
+                    monitorMessage.Message = message;
+                    monitorMessage.Time = DateTime.Now;
+                    messages.ItemChanged();
+                }
+            }
+            newMessage(this, new NewLogMessageArgs(monitorMessage, created && notifyOnCreate));
+        }
+
+        private static string Limit(string message)
+        {
+            if (message.Length <= MaximumCharacters) return message;
+            const string prefix = "[Earlier content truncated]\n";
+            return prefix + message[^(MaximumCharacters - prefix.Length)..];
+        }
+
+        public void Dispose()
+        {
+            lock (sync)
+            {
+                keyedMessages.Clear();
+                messages.Clear();
+            }
+        }
     }
 }

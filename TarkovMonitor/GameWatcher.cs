@@ -114,6 +114,34 @@ namespace TarkovMonitor
         public event EventHandler<ProfileEventArgs> InitialReadComplete;
         public event EventHandler<ControlSettingsEventArgs> ControlSettings;
 
+        public int? GameProcessId
+        {
+            get
+            {
+                try { return process is { HasExited: false } ? process.Id : null; }
+                catch { return null; }
+            }
+        }
+
+        public IntPtr GameWindowHandle
+        {
+            get
+            {
+                try { return process is { HasExited: false } ? process.MainWindowHandle : IntPtr.Zero; }
+                catch { return IntPtr.Zero; }
+            }
+        }
+
+        public bool IsGameForeground()
+        {
+            var gameProcessId = GameProcessId;
+            if (gameProcessId is null) return false;
+            var foreground = GetForegroundWindow();
+            if (foreground == IntPtr.Zero) return false;
+            GetWindowThreadProcessId(foreground, out var foregroundProcessId);
+            return foregroundProcessId == (uint)gameProcessId.Value;
+        }
+
         private const string LogPatternPrefix = @"(?<date>^\d{4}-\d{2}-\d{2}) (?<time>\d{2}:\d{2}:\d{2}\.\d{3})(?<tzoffset> [+-]\d{2}:\d{2})?\|";
         private static readonly Regex LogPattern = new(
             @$"{LogPatternPrefix}(?<message>.+$)\s*(?<json>^{{[\s\S]+?^}})?",
@@ -305,6 +333,7 @@ namespace TarkovMonitor
 			{
                 logFileCreateWatcher.Path = LogsPath;
                 logFileCreateWatcher.Created += LogFileCreateWatcher_Created;
+                logFileCreateWatcher.Changed += LogFileCreateWatcher_Changed;
 				logFileCreateWatcher.EnableRaisingEvents = true;
 				processTimer.Elapsed += ProcessTimer_Elapsed;
 				UpdateProcess();
@@ -335,6 +364,18 @@ namespace TarkovMonitor
             if (filename.Contains("output.log") || filename.Contains("output_000.log"))
             {
                 StartNewMonitor(e.FullPath);
+            }
+        }
+
+        private void LogFileCreateWatcher_Changed(object sender, FileSystemEventArgs e)
+        {
+            foreach (var monitor in Monitors.Values)
+            {
+                if (string.Equals(monitor.Path, e.FullPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    monitor.SignalChanged();
+                    break;
+                }
             }
         }
 
@@ -629,7 +670,10 @@ namespace TarkovMonitor
             }
             catch (Exception ex)
             {
-                ExceptionThrown?.Invoke(this, new ExceptionEventArgs(ex, $"parsing {e.Type} log data {e.Data}"));
+                var context = e.Data.Length <= 4096 ? e.Data : e.Data[^4096..];
+                ExceptionThrown?.Invoke(this, new ExceptionEventArgs(
+                    ex,
+                    $"parsing {e.Type} log data (last {context.Length} characters) {context}"));
             }
         }
 
@@ -883,6 +927,7 @@ namespace TarkovMonitor
                         return;
                     }
                     //DebugMessage?.Invoke(this, new DebugEventArgs("EFT exited."));
+                    process.Dispose();
                     process = null;
                 }
                 raidInfo = new();
@@ -893,8 +938,9 @@ namespace TarkovMonitor
                     process = null;
                     return;
                 }
-                GameStarted?.Invoke(this, new EventArgs());
                 process = processes.First();
+                foreach (var candidate in processes.Skip(1)) candidate.Dispose();
+                GameStarted?.Invoke(this, new EventArgs());
 
             } catch (Exception ex)
             {
@@ -1045,6 +1091,7 @@ namespace TarkovMonitor
             processTimer.Dispose();
             logFileCreateWatcher.EnableRaisingEvents = false;
             logFileCreateWatcher.Created -= LogFileCreateWatcher_Created;
+            logFileCreateWatcher.Changed -= LogFileCreateWatcher_Changed;
             logFileCreateWatcher.Dispose();
             screenshotWatcher.EnableRaisingEvents = false;
             screenshotWatcher.Created -= ScreenshotWatcher_Created;
@@ -1053,7 +1100,15 @@ namespace TarkovMonitor
             screenshotWatcher.Dispose();
             foreach (var monitor in Monitors.Values) monitor.Dispose();
             Monitors.Clear();
+            process?.Dispose();
+            process = null;
         }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 	}
 	public enum GameLogType
 	{

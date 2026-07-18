@@ -165,6 +165,23 @@ namespace TarkovMonitor
             return raidsPerMap;
         }
 
+        public static StatsSnapshot GetSnapshot()
+        {
+            var sales = new Dictionary<string, int>(StringComparer.Ordinal);
+            using (var reader = Query(
+                "SELECT currency, COALESCE(SUM(price), 0) FROM flea_sales GROUP BY currency"))
+            {
+                while (reader.Read()) sales[reader.GetString(0)] = reader.GetInt32(1);
+            }
+
+            var raids = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            using (var reader = Query("SELECT map, COUNT(id) FROM raids GROUP BY map"))
+            {
+                while (reader.Read()) raids[reader.GetString(0)] = reader.GetInt32(1);
+            }
+            return new StatsSnapshot(sales, raids);
+        }
+
         private static void UpdateDatabase()
         {
             List<string> db_tables = new() { "raids", "flea_sales" };
@@ -197,4 +214,8 @@ namespace TarkovMonitor
             }
         }
     }
+
+    internal sealed record StatsSnapshot(
+        IReadOnlyDictionary<string, int> Sales,
+        IReadOnlyDictionary<string, int> Raids);
 }

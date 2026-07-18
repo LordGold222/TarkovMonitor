@@ -63,7 +63,7 @@ namespace TarkovMonitor
                         FileName = "https://github.com/the-hideout/TarkovMonitor/issues",
                         UseShellExecute = true,
                     };
-                    Process.Start(psi);
+                    using var process = Process.Start(psi);
                 }, Icons.Material.Filled.BugReport));
             }
         }

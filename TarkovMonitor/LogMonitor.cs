@@ -10,9 +10,11 @@ namespace TarkovMonitor
         public event EventHandler<NewLogDataEventArgs>? NewLogData;
         public event EventHandler<ExceptionEventArgs>? Exception;
 
-        private const int MaxBufferLength = 1024;
+        private const int MaxBufferLength = 16 * 1024;
         private readonly CancellationTokenSource cancellation = new();
+        private readonly SemaphoreSlim changed = new(0, 1);
         private readonly byte[] buffer = new byte[MaxBufferLength];
+        private readonly char[] characters = new char[Encoding.UTF8.GetMaxCharCount(MaxBufferLength)];
         private bool started;
 
         public LogMonitor(string path, GameLogType logType)
@@ -40,7 +42,7 @@ namespace TarkovMonitor
                     catch (Exception ex)
                     {
                         Exception?.Invoke(this, new(ex, $"getting initial {Type} log data size"));
-                        if (!await DelayUntilNextPoll()) return;
+                        if (!await WaitForChange()) return;
                     }
                 }
             }
@@ -56,25 +58,22 @@ namespace TarkovMonitor
                             MaxBufferLength, FileOptions.Asynchronous | FileOptions.SequentialScan);
                         fs.Seek(fileBytesRead, SeekOrigin.Begin);
                         var decoder = Encoding.UTF8.GetDecoder();
-                        var text = new StringBuilder((int)Math.Min(fileSize - fileBytesRead, 1024 * 1024));
-                        var chars = new char[Encoding.UTF8.GetMaxCharCount(MaxBufferLength)];
+                        var text = new StringBuilder(Math.Min(
+                            (int)Math.Min(fileSize - fileBytesRead, MaxBufferLength),
+                            MaxBufferLength));
                         var newBytesRead = 0;
                         int bytesRead;
                         while ((bytesRead = await fs.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellation.Token)) > 0)
                         {
                             newBytesRead += bytesRead;
-                            var charCount = decoder.GetChars(buffer, 0, bytesRead, chars, 0, flush: false);
-                            text.Append(chars, 0, charCount);
+                            var charCount = decoder.GetChars(buffer, 0, bytesRead, characters, 0, flush: false);
+                            text.Append(characters, 0, charCount);
+                            EmitCompleteRecords(text, fileBytesRead == 0, flush: false);
                         }
-                        var remaining = decoder.GetChars(Array.Empty<byte>(), 0, 0, chars, 0, flush: true);
-                        text.Append(chars, 0, remaining);
-
-                        NewLogData?.Invoke(this, new NewLogDataEventArgs
-                        {
-                            Type = Type,
-                            Data = text.ToString(),
-                            InitialRead = fileBytesRead == 0
-                        });
+                        var remaining = decoder.GetChars(
+                            Array.Empty<byte>(), 0, 0, characters, 0, flush: true);
+                        text.Append(characters, 0, remaining);
+                        EmitCompleteRecords(text, fileBytesRead == 0, flush: true);
                         if (fileBytesRead == 0) InitialReadComplete?.Invoke(this, EventArgs.Empty);
                         fileBytesRead += newBytesRead;
                     }
@@ -85,15 +84,73 @@ namespace TarkovMonitor
                     Exception?.Invoke(this, new(ex, $"reading {Type} log data"));
                 }
 
-                if (!await DelayUntilNextPoll()) break;
+                if (!await WaitForChange()) break;
             }
         }
 
-        private async Task<bool> DelayUntilNextPoll()
+        private void EmitCompleteRecords(StringBuilder text, bool initialRead, bool flush)
+        {
+            var first = FindRecordStart(text, 0);
+            if (first > 0) text.Remove(0, first);
+
+            while (text.Length > 0)
+            {
+                var next = FindRecordStart(text, 1);
+                if (next < 0) break;
+                Emit(text.ToString(0, next), initialRead);
+                text.Remove(0, next);
+            }
+
+            if (flush && text.Length > 0)
+            {
+                Emit(text.ToString(), initialRead);
+                text.Clear();
+            }
+        }
+
+        private void Emit(string data, bool initialRead)
+        {
+            if (string.IsNullOrWhiteSpace(data)) return;
+            NewLogData?.Invoke(this, new NewLogDataEventArgs
+            {
+                Type = Type,
+                Data = data,
+                InitialRead = initialRead
+            });
+        }
+
+        internal static int FindRecordStart(StringBuilder text, int start)
+        {
+            for (var i = Math.Max(0, start); i + 23 < text.Length; i++)
+            {
+                if (i > 0 && text[i - 1] != '\n') continue;
+                if (!char.IsDigit(text[i]) || !char.IsDigit(text[i + 1]) ||
+                    !char.IsDigit(text[i + 2]) || !char.IsDigit(text[i + 3]) ||
+                    text[i + 4] != '-' || text[i + 7] != '-' || text[i + 10] != ' ' ||
+                    text[i + 13] != ':' || text[i + 16] != ':' || text[i + 19] != '.')
+                    continue;
+                if (text[i + 23] == '|') return i;
+                if (i + 30 < text.Length && text[i + 23] == ' ' &&
+                    (text[i + 24] == '+' || text[i + 24] == '-') &&
+                    text[i + 27] == ':' && text[i + 30] == '|')
+                    return i;
+            }
+            return -1;
+        }
+
+        public void SignalChanged()
+        {
+            if (changed.CurrentCount == 0)
+            {
+                try { changed.Release(); } catch (SemaphoreFullException) { }
+            }
+        }
+
+        private async Task<bool> WaitForChange()
         {
             try
             {
-                await Task.Delay(Type == GameLogType.Output
+                await changed.WaitAsync(Type == GameLogType.Output
                     ? TimeSpan.FromMilliseconds(250)
                     : TimeSpan.FromSeconds(5), cancellation.Token);
                 return true;
@@ -108,6 +165,7 @@ namespace TarkovMonitor
         public void Dispose()
         {
             cancellation.Cancel();
+            changed.Dispose();
             cancellation.Dispose();
         }
     }
