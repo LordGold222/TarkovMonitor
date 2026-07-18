@@ -21,12 +21,13 @@ namespace TarkovMonitor
         private readonly TimersManager timersManager;
         private readonly ServiceProvider serviceProvider;
         private readonly PlayerPositionStore playerPositionStore;
-        private readonly MapOverlayForm mapOverlayForm;
+        private readonly MapOverlayController mapOverlayController;
         private readonly AutomaticScreenshotService automaticScreenshotService;
         private LocalizationService localizationService;
         private bool inRaid;
         private bool runthroughAlertPending;
         private bool scavCooldownAlertPending;
+        private bool mainWebViewSuspended;
 
         public MainBlazorUI()
         {
@@ -73,6 +74,7 @@ namespace TarkovMonitor
             services.AddSingleton<TimersManager>(timersManager);
             services.AddSingleton<PlayerPositionStore>(playerPositionStore);
             services.AddSingleton<MapAssetCache>();
+            services.AddSingleton<MapOverlayViewState>();
             services.AddSingleton<AutomaticScreenshotService>();
 
             blazorWebView1.HostPage = "wwwroot\\index.html";
@@ -80,7 +82,7 @@ namespace TarkovMonitor
             blazorWebView1.Services = serviceProvider;
             localizationService = serviceProvider.GetRequiredService<LocalizationService>();
             blazorWebView1.RootComponents.Add<TarkovMonitor.Blazor.App>("#app");
-            mapOverlayForm = new MapOverlayForm(serviceProvider);
+            mapOverlayController = new MapOverlayController(serviceProvider, playerPositionStore, this);
             automaticScreenshotService = serviceProvider.GetRequiredService<AutomaticScreenshotService>();
             //services.AddSingleton<TarkovDevRepository>(tarkovdevRepository);
             // Add event watchers
@@ -99,12 +101,6 @@ namespace TarkovMonitor
             eft.TaskFinished += Eft_TaskFinished;
             eft.NewLogData += Eft_NewLogData;
             eft.GroupInviteAccept += Eft_GroupInviteAccept;
-            eft.GroupUserLeave += Eft_GroupUserLeave;
-            eft.GroupRaidSettings += Eft_GroupRaidSettings;
-            eft.GroupMemberReady += Eft_GroupMemberReady;
-            eft.GroupDisbanded += Eft_GroupDisbanded;
-            eft.MatchingAborted += Eft_GroupStaleEvent;
-            eft.GameStarted += Eft_GroupStaleEvent;
             eft.MapLoading += Eft_MapLoading;
             eft.MapLoading += Eft_MapLoading_NavigateToMap;
             eft.MatchFound += Eft_MatchFound;
@@ -112,13 +108,11 @@ namespace TarkovMonitor
             eft.ProfileChanged += Eft_ProfileChanged;
             eft.ControlSettings += Eft_ControlSettings;
 
-            eft.InitialReadComplete += (object? sender, ProfileEventArgs e) =>
+            eft.InitialReadComplete += async (object? sender, ProfileEventArgs e) =>
             {
                 // Update tarkov.dev API data
-
-                UpdateTarkovDevApiData();
-                TarkovDev.StartAutoUpdates();
-                TarkovDev.UpdatePlayerNames();
+                await UpdateTarkovDevApiData();
+                _ = TarkovDev.UpdatePlayerName();
 
                 // Update Tarkov Tracker
                 if (Properties.Settings.Default.tarkovTrackerToken != "" && e.Profile.Id != "")
@@ -132,7 +126,7 @@ namespace TarkovMonitor
                     Properties.Settings.Default.tarkovTrackerToken = "";
                     Properties.Settings.Default.Save();
                 }
-                InitializeProgress();
+                await InitializeProgress();
             };
 
             try
@@ -197,14 +191,22 @@ namespace TarkovMonitor
             }
         }
 
-        private void Eft_ProfileChanged(object? sender, ProfileEventArgs e)
+        private async void Eft_ProfileChanged(object? sender, ProfileEventArgs e)
         {
+            await UpdateTarkovDevApiData();
             if (e.Profile.Id == TarkovTracker.CurrentProfileId)
             {
                 return;
             }
             messageLog.AddMessage(string.Format(localizationService.GetString("UsingProfile"), e.Profile.Type));
-            TarkovTracker.SetProfile(e.Profile.Id);
+            try
+            {
+                await TarkovTracker.SetProfile(e.Profile.Id);
+            }
+            catch (Exception ex)
+            {
+                messageLog.AddMessage($"Error switching Tarkov Tracker profile: {ex.Message}", "exception");
+            }
         }
 
         private void Eft_ExitedPostRaidMenus(object? sender, RaidInfoEventArgs e)
@@ -242,11 +244,13 @@ namespace TarkovMonitor
         {
             try
             {
+                var screenshotCount = e.RaidInfo.Screenshots.Count;
                 foreach (var filename in e.RaidInfo.Screenshots)
                 {
                     File.Delete(Path.Combine(eft.ScreenshotsPath, filename));
                 }
-                messageLog.AddMessage($"Deleted {e.RaidInfo.Screenshots.Count} screenshots");
+                e.RaidInfo.Screenshots.Clear();
+                messageLog.AddMessage($"Deleted {screenshotCount} screenshots");
             }
             catch (Exception ex)
             {
@@ -275,6 +279,7 @@ namespace TarkovMonitor
             {
                 Delete_Screenshots(e, monMessage, screenshotButton);
             };
+            screenshotButton.Expired += (_, _) => e.RaidInfo.Screenshots.Clear();
             screenshotButton.Timeout = TimeSpan.FromMinutes(120).TotalMilliseconds;
             monMessage.Buttons.Add(screenshotButton);
         }
@@ -328,23 +333,19 @@ namespace TarkovMonitor
             }
         }
 
-        private async void Eft_PlayerPosition(object? sender, PlayerPositionEventArgs e)
+        private void Eft_PlayerPosition(object? sender, PlayerPositionEventArgs e)
         {
             if (e.RaidInfo.Map == null)
             {
                 return;
             }
-            playerPositionStore.Update(e, e.RaidInfo.Map.normalizedName);
-            messageLog.AddMessage($"Player position on {e.RaidInfo.Map.name}: x: {e.Position.X}, y: {e.Position.Y}, z: {e.Position.Z}");
-            List<JsonObject> socketMessages = new();
-            socketMessages.Add(SocketClient.GetPlayerPositionMessage(e));
-            //await SocketClient.UpdatePlayerPosition(e);
-            if (Properties.Settings.Default.navigateMapOnPositionUpdate)
-            {
-                //SocketClient.NavigateToMap(map);
-                socketMessages.Add(SocketClient.GetNavigateToMapMessage(e.RaidInfo.Map));
-            }
-            SocketClient.Send(socketMessages);
+            var map = e.RaidInfo.Map;
+            playerPositionStore.Update(e, map.normalizedName);
+            messageLog.UpsertMessage(
+                $"player-position:{playerPositionStore.RaidSessionId}",
+                $"Player position on {map.name}: x: {e.Position.X}, y: {e.Position.Y}, z: {e.Position.Z}");
+            SocketClient.QueuePlayerPosition(
+                e, map, Properties.Settings.Default.navigateMapOnPositionUpdate);
         }
 
         private void UpdateCheck_Error(object? sender, ExceptionEventArgs e)
@@ -459,14 +460,17 @@ namespace TarkovMonitor
         private void WebView_CoreWebView2InitializationCompleted(object? sender, CoreWebView2InitializationCompletedEventArgs e)
         {
             if (Debugger.IsAttached) blazorWebView1.WebView.CoreWebView2.OpenDevToolsWindow();
+            if (!Visible) _ = SuspendMainWebViewAsync();
         }
 
         private async Task UpdateTarkovDevApiData()
         {
             try
             {
-                await TarkovDev.UpdateApiData();
+                var result = await TarkovDev.UpdateApiData();
                 messageLog.AddMessage(string.Format(localizationService.GetString("RetrievedDataFromTarkovDev"), String.Format("{0:n0}", TarkovDev.Items.Count), TarkovDev.Maps.Count, TarkovDev.Traders.Count, TarkovDev.Tasks.Count, TarkovDev.Stations.Count), "update");
+                if (!string.IsNullOrWhiteSpace(result.Warning))
+                    messageLog.AddMessage(result.Warning, "warning");
             }
             catch (Exception ex)
             {
@@ -521,7 +525,6 @@ namespace TarkovMonitor
 
         private void Eft_NewLogData(object? sender, NewLogDataEventArgs e)
         {
-            TarkovDev.LastActivity = DateTime.Now;
             try
             {
                 //Debug.WriteLine($"MainBlazorUI {e.Type} NewLogData");
@@ -865,6 +868,7 @@ namespace TarkovMonitor
                 {
                     Hide();
                     notifyIconTarkovMonitor.Visible = true;
+                    _ = SuspendMainWebViewAsync();
                 }
             }
             catch (Exception ex)
@@ -877,6 +881,7 @@ namespace TarkovMonitor
         {
             try
             {
+                ResumeMainWebView();
                 Show();
                 this.WindowState = FormWindowState.Normal;
                 notifyIconTarkovMonitor.Visible = false;
@@ -884,6 +889,32 @@ namespace TarkovMonitor
             catch (Exception ex)
             {
                 messageLog.AddMessage($"Error restoring from tray: {ex.Message} {ex.StackTrace}", "exception");
+            }
+        }
+
+        private async Task SuspendMainWebViewAsync()
+        {
+            try
+            {
+                var core = blazorWebView1.WebView.CoreWebView2;
+                if (core is null || mainWebViewSuspended || Visible) return;
+                mainWebViewSuspended = await core.TrySuspendAsync();
+            }
+            catch
+            {
+            }
+        }
+
+        private void ResumeMainWebView()
+        {
+            if (!mainWebViewSuspended) return;
+            try
+            {
+                blazorWebView1.WebView.CoreWebView2?.Resume();
+                mainWebViewSuspended = false;
+            }
+            catch
+            {
             }
         }
 

@@ -74,7 +74,6 @@ namespace TarkovMonitor
         public static List<HideoutStation> Stations { get; private set; } = new();
         public static List<PlayerLevel> PlayerLevels { get; private set; } = new();
         public static DateTime ScavAvailableTime { get; set; } = DateTime.Now;
-        public static DateTime LastActivity { get; set; } = DateTime.MinValue;
         private static string? currentPlayerAccountId;
         private static string? currentPlayerName;
 
@@ -188,11 +187,6 @@ namespace TarkovMonitor
             }
         }
 
-        public static System.Threading.Tasks.Task UpdatePlayerNames() => UpdatePlayerName();
-
-        public static void StartAutoUpdates()
-        {
-        }
 
         public static string GetPlayerName(Profile profile)
         {

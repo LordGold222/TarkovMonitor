@@ -461,5 +461,15 @@ namespace TarkovMonitor.Properties {
         public bool mapOverlayShowBtrStops { get { return ((bool)this["mapOverlayShowBtrStops"]); } set { this["mapOverlayShowBtrStops"] = value; } }
         [global::System.Configuration.UserScopedSettingAttribute(), global::System.Configuration.DefaultSettingValueAttribute("True")]
         public bool mapOverlayShowMarkerNames { get { return ((bool)this["mapOverlayShowMarkerNames"]); } set { this["mapOverlayShowMarkerNames"] = value; } }
+        [global::System.Configuration.UserScopedSettingAttribute(), global::System.Configuration.DefaultSettingValueAttribute("Ctrl+Shift+M")]
+        public string mapOverlayMoveHotkey { get { return ((string)this["mapOverlayMoveHotkey"]); } set { this["mapOverlayMoveHotkey"] = value; } }
+        [global::System.Configuration.UserScopedSettingAttribute(), global::System.Configuration.DefaultSettingValueAttribute("Ctrl+Shift+Z")]
+        public string mapOverlayZoomHotkey { get { return ((string)this["mapOverlayZoomHotkey"]); } set { this["mapOverlayZoomHotkey"] = value; } }
+        [global::System.Configuration.UserScopedSettingAttribute(), global::System.Configuration.DefaultSettingValueAttribute("Ctrl+Shift+Alt+L")]
+        public string mapOverlayLargeHotkey { get { return ((string)this["mapOverlayLargeHotkey"]); } set { this["mapOverlayLargeHotkey"] = value; } }
+        [global::System.Configuration.UserScopedSettingAttribute(), global::System.Configuration.DefaultSettingValueAttribute("0")]
+        public int mapOverlayZoomIndex { get { return ((int)this["mapOverlayZoomIndex"]); } set { this["mapOverlayZoomIndex"] = value; } }
+        [global::System.Configuration.UserScopedSettingAttribute(), global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool mapOverlayShowQuests { get { return ((bool)this["mapOverlayShowQuests"]); } set { this["mapOverlayShowQuests"] = value; } }
     }
 }

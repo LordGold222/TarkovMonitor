@@ -21,6 +21,10 @@ public sealed class ApplicationConfigurationTests
             ConfigurationUserLevel.None);
         var section = configuration.GetSection("userSettings/TarkovMonitor.Properties.Settings");
 
-        Assert.IsType<ClientSettingsSection>(section);
+        var settings = Assert.IsType<ClientSettingsSection>(section);
+        Assert.Equal("Ctrl+Shift+M", settings.Settings.Get("mapOverlayMoveHotkey").Value.ValueXml.InnerText);
+        Assert.Equal("Ctrl+Shift+Z", settings.Settings.Get("mapOverlayZoomHotkey").Value.ValueXml.InnerText);
+        Assert.Equal("Ctrl+Shift+Alt+L", settings.Settings.Get("mapOverlayLargeHotkey").Value.ValueXml.InnerText);
+        Assert.Equal("False", settings.Settings.Get("mapOverlayShowQuests").Value.ValueXml.InnerText);
     }
 }

@@ -1,5 +1,6 @@
 (function () {
     let definition = null;
+    let inverseZoom = 1;
     const surface = () => document.getElementById("map-overlay-surface");
     const marker = () => document.getElementById("map-overlay-marker");
 
@@ -54,7 +55,7 @@
                         if (attribute.name.toLowerCase().startsWith("on")) node.removeAttribute(attribute.name);
                     }
                 });
-                host.appendChild(document.importNode(documentNode.documentElement, true));
+                host.appendChild(document.adoptNode(documentNode.documentElement));
             } else {
                 const mapImage = document.createElement("img");
                 mapImage.src = assetUrl;
@@ -155,7 +156,15 @@
             element.style.display = "block";
             element.style.left = `${left * 100}%`;
             element.style.top = `${top * 100}%`;
-            element.style.transform = `translate(-50%, -50%) rotate(${rotation}deg)`;
+            element.style.transform = `translate(-50%, -50%) rotate(${rotation}deg) scale(${inverseZoom})`;
+        },
+
+        setViewport: function (scale, left, top) {
+            const world = document.getElementById("map-overlay-world");
+            if (!world) return;
+            inverseZoom = 1 / Math.max(1, scale || 1);
+            document.documentElement.style.setProperty("--map-overlay-inverse-zoom", inverseZoom);
+            world.style.transform = `translate(${left * 100}%, ${top * 100}%) scale(${scale})`;
         },
 
         hideMarker: function () {
@@ -170,6 +179,7 @@
             surface()?.replaceChildren();
             document.getElementById("map-overlay-markers")?.replaceChildren();
             this.hideMarker();
+            this.setViewport(1, 0, 0);
         }
     };
 })();

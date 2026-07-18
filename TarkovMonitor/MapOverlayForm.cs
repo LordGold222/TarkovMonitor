@@ -2,32 +2,32 @@ using Microsoft.AspNetCore.Components.WebView.WindowsForms;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Win32;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace TarkovMonitor;
 
 internal sealed class MapOverlayForm : Form
 {
-    private const int HotkeyId = 0x544D;
-    private const int WmHotkey = 0x0312;
     private const int GwlExStyle = -20;
     private const long WsExTransparent = 0x00000020L;
     private const long WsExToolWindow = 0x00000080L;
     private const long WsExNoActivate = 0x08000000L;
-    private const uint ModControl = 0x0002;
-    private const uint ModShift = 0x0004;
-    private const uint VkM = 0x4D;
 
     private readonly BlazorWebView webView;
     private readonly PlayerPositionStore positionStore;
+    private readonly GameWatcher gameWatcher;
     private readonly System.Windows.Forms.Timer foregroundTimer;
     private bool interactionMode;
+    private bool savingPlacement;
+    private bool webViewSuspended;
+    private bool largeMapMode;
+    private Rectangle minimapBounds;
     private bool disposed;
 
     public MapOverlayForm(IServiceProvider services)
     {
         positionStore = services.GetRequiredService<PlayerPositionStore>();
+        gameWatcher = services.GetRequiredService<GameWatcher>();
         var assetCache = services.GetRequiredService<MapAssetCache>();
 
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -65,7 +65,7 @@ internal sealed class MapOverlayForm : Form
         Properties.Settings.Default.PropertyChanged += Settings_PropertyChanged;
         SystemEvents.DisplaySettingsChanged += SystemEvents_DisplaySettingsChanged;
 
-        foregroundTimer = new System.Windows.Forms.Timer { Interval = 250 };
+        foregroundTimer = new System.Windows.Forms.Timer { Interval = 500 };
         foregroundTimer.Tick += ForegroundTimer_Tick;
         foregroundTimer.Start();
 
@@ -79,7 +79,11 @@ internal sealed class MapOverlayForm : Form
         get
         {
             var parameters = base.CreateParams;
-            parameters.ExStyle |= (int)(WsExToolWindow | WsExNoActivate | WsExTransparent);
+            parameters.ExStyle |= (int)WsExToolWindow;
+            if (!interactionMode)
+            {
+                parameters.ExStyle |= (int)(WsExNoActivate | WsExTransparent);
+            }
             return parameters;
         }
     }
@@ -87,24 +91,12 @@ internal sealed class MapOverlayForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        RegisterHotKey(Handle, HotkeyId, ModControl | ModShift, VkM);
         ApplyInteractionMode();
     }
 
     protected override void OnHandleDestroyed(EventArgs e)
     {
-        UnregisterHotKey(Handle, HotkeyId);
         base.OnHandleDestroyed(e);
-    }
-
-    protected override void WndProc(ref Message message)
-    {
-        if (message.Msg == WmHotkey && message.WParam.ToInt32() == HotkeyId)
-        {
-            ToggleInteractionMode();
-            return;
-        }
-        base.WndProc(ref message);
     }
 
     private void PositionStore_Changed(object? sender, EventArgs e)
@@ -125,6 +117,10 @@ internal sealed class MapOverlayForm : Form
 
     private void Settings_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if (savingPlacement)
+        {
+            return;
+        }
         if (e.PropertyName is not ("mapOverlayEnabled" or "mapOverlaySize" or "mapOverlayOpacity"))
         {
             return;
@@ -174,11 +170,12 @@ internal sealed class MapOverlayForm : Form
 
         var shouldShow = Properties.Settings.Default.mapOverlayEnabled &&
                          positionStore.RaidActive &&
-                         (interactionMode || IsEscapeFromTarkovForeground());
+                         (interactionMode || gameWatcher.IsGameForeground());
         if (shouldShow)
         {
             if (!Visible)
             {
+                ResumeWebView();
                 RestorePlacement();
                 Show();
             }
@@ -186,25 +183,83 @@ internal sealed class MapOverlayForm : Form
         else if (Visible && !interactionMode)
         {
             Hide();
+            _ = SuspendWebViewAsync();
         }
     }
 
-    private void ToggleInteractionMode()
+    internal bool InteractionMode => interactionMode;
+
+    internal bool EnterLargeMap()
     {
-        interactionMode = !interactionMode;
-        ApplyInteractionMode();
-        if (interactionMode)
+        if (interactionMode || largeMapMode) return false;
+        var screen = GetGameScreen() ?? Screen.FromRectangle(Bounds);
+        var workingArea = screen.WorkingArea;
+        var largeSize = Math.Min(
+            (int)Math.Round(Math.Min(Width, Height) * 2.5d),
+            (int)Math.Floor(Math.Min(workingArea.Width, workingArea.Height) * .9d));
+        minimapBounds = Bounds;
+        largeMapMode = true;
+        Bounds = new Rectangle(
+            workingArea.Left + (workingArea.Width - largeSize) / 2,
+            workingArea.Top + (workingArea.Height - largeSize) / 2,
+            largeSize,
+            largeSize);
+        ResumeWebView();
+        Show();
+        BringToFront();
+        return true;
+    }
+
+    internal void ExitLargeMap()
+    {
+        if (!largeMapMode) return;
+        largeMapMode = false;
+        if (minimapBounds.Width > 0 && minimapBounds.Height > 0)
+            Bounds = minimapBounds;
+        UpdateVisibility();
+    }
+
+    internal void ToggleInteractionMode()
+    {
+        if (!interactionMode)
         {
+            interactionMode = true;
+            foregroundTimer.Stop();
+            ApplyInteractionMode();
             Show();
             Activate();
+            BringToFront();
+            return;
         }
-        else
+
+        var savedSize = Math.Clamp(Width, 240, 700);
+        var overlaySize = new Size(savedSize, savedSize);
+        var screen = Screen.FromRectangle(Bounds);
+        var offset = MapOverlayPlacement.CaptureOffset(
+            screen.WorkingArea,
+            overlaySize,
+            Location);
+
+        interactionMode = false;
+        savingPlacement = true;
+        try
         {
-            Properties.Settings.Default.mapOverlaySize = Width;
-            SavePlacement();
+            Properties.Settings.Default.mapOverlaySize = savedSize;
+            Properties.Settings.Default.mapOverlayPositionSet = true;
+            Properties.Settings.Default.mapOverlayMonitor = screen.DeviceName;
+            Properties.Settings.Default.mapOverlayLeft = offset.X;
+            Properties.Settings.Default.mapOverlayTop = offset.Y;
             Properties.Settings.Default.Save();
-            UpdateVisibility();
         }
+        finally
+        {
+            savingPlacement = false;
+        }
+
+        ApplyInteractionMode();
+        ApplySettings();
+        foregroundTimer.Start();
+        UpdateVisibility();
     }
 
     private void ApplyInteractionMode()
@@ -214,25 +269,41 @@ internal sealed class MapOverlayForm : Form
             return;
         }
 
+        if (interactionMode)
+        {
+            FormBorderStyle = FormBorderStyle.SizableToolWindow;
+        }
+        else
+        {
+            FormBorderStyle = FormBorderStyle.None;
+        }
+
         var style = GetWindowLongPtr(Handle, GwlExStyle).ToInt64();
         style |= WsExToolWindow;
         if (interactionMode)
         {
             style &= ~WsExTransparent;
             style &= ~WsExNoActivate;
-            FormBorderStyle = FormBorderStyle.SizableToolWindow;
         }
         else
         {
             style |= WsExTransparent | WsExNoActivate;
-            FormBorderStyle = FormBorderStyle.None;
         }
         SetWindowLongPtr(Handle, GwlExStyle, new IntPtr(style));
+        SetWindowPos(
+            Handle,
+            IntPtr.Zero,
+            0,
+            0,
+            0,
+            0,
+            SwpNoSize | SwpNoMove | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
         TopMost = true;
     }
 
     private void ApplySettings()
     {
+        if (largeMapMode) return;
         var size = Math.Clamp(Properties.Settings.Default.mapOverlaySize, 240, 700);
         Size = new Size(size, size);
         Opacity = Math.Clamp(Properties.Settings.Default.mapOverlayOpacity / 100d, .35, 1);
@@ -241,7 +312,7 @@ internal sealed class MapOverlayForm : Form
 
     private void RestorePlacement()
     {
-        if (interactionMode)
+        if (interactionMode || largeMapMode)
         {
             return;
         }
@@ -261,18 +332,6 @@ internal sealed class MapOverlayForm : Form
             : MapOverlayPlacement.Default(screen.WorkingArea, Size);
     }
 
-    private void SavePlacement()
-    {
-        var screen = Screen.FromRectangle(Bounds);
-        var location = MapOverlayPlacement.Clamp(screen.WorkingArea, Size, Location);
-        Location = location;
-
-        Properties.Settings.Default.mapOverlayPositionSet = true;
-        Properties.Settings.Default.mapOverlayMonitor = screen.DeviceName;
-        Properties.Settings.Default.mapOverlayLeft = location.X - screen.WorkingArea.Left;
-        Properties.Settings.Default.mapOverlayTop = location.Y - screen.WorkingArea.Top;
-    }
-
     private static Screen? FindSavedScreen()
     {
         if (!Properties.Settings.Default.mapOverlayPositionSet)
@@ -284,37 +343,35 @@ internal sealed class MapOverlayForm : Form
             StringComparison.OrdinalIgnoreCase));
     }
 
-    private static Screen? GetGameScreen()
+    private Screen? GetGameScreen()
+    {
+        var handle = gameWatcher.GameWindowHandle;
+        return handle == IntPtr.Zero ? null : Screen.FromHandle(handle);
+    }
+
+    private async Task SuspendWebViewAsync()
     {
         try
         {
-            var process = Process.GetProcessesByName("EscapeFromTarkov")
-                .FirstOrDefault(candidate => candidate.MainWindowHandle != IntPtr.Zero);
-            return process is null ? null : Screen.FromHandle(process.MainWindowHandle);
+            var core = webView.WebView.CoreWebView2;
+            if (core is null || webViewSuspended || Visible) return;
+            webViewSuspended = await core.TrySuspendAsync();
         }
         catch
         {
-            return null;
         }
     }
 
-    private static bool IsEscapeFromTarkovForeground()
+    private void ResumeWebView()
     {
-        var foreground = GetForegroundWindow();
-        if (foreground == IntPtr.Zero)
-        {
-            return false;
-        }
-        GetWindowThreadProcessId(foreground, out var processId);
+        if (!webViewSuspended) return;
         try
         {
-            return Process.GetProcessById((int)processId).ProcessName.Equals(
-                "EscapeFromTarkov",
-                StringComparison.OrdinalIgnoreCase);
+            webView.WebView.CoreWebView2?.Resume();
+            webViewSuspended = false;
         }
         catch
         {
-            return false;
         }
     }
 
@@ -334,21 +391,26 @@ internal sealed class MapOverlayForm : Form
         base.Dispose(disposing);
     }
 
-    [DllImport("user32.dll")]
-    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint virtualKey);
-
-    [DllImport("user32.dll")]
-    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
-
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")]
     private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int index);
 
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
     private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int index, IntPtr newLong);
 
-    [DllImport("user32.dll")]
-    private static extern IntPtr GetForegroundWindow();
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpNoActivate = 0x0010;
+    private const uint SwpFrameChanged = 0x0020;
 
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(
+        IntPtr hWnd,
+        IntPtr hWndInsertAfter,
+        int x,
+        int y,
+        int width,
+        int height,
+        uint flags);
+
 }

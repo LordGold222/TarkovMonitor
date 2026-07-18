@@ -1,13 +1,13 @@
 namespace TarkovMonitor;
 
 internal sealed record PlayerPositionSnapshot(
+    long RaidSessionId,
     string MapKey,
     float X,
     float Y,
     float Z,
     float Rotation,
-    string ScreenshotFilename,
-    DateTimeOffset CapturedAt);
+    string ScreenshotFilename);
 
 internal sealed class PlayerPositionStore
 {
@@ -15,6 +15,7 @@ internal sealed class PlayerPositionStore
     private PlayerPositionSnapshot? current;
     private string? activeMapKey;
     private bool raidActive;
+    private long raidSessionId;
 
     public event EventHandler? Changed;
 
@@ -51,10 +52,20 @@ internal sealed class PlayerPositionStore
         }
     }
 
+    public long RaidSessionId
+    {
+        get { lock (sync) return raidSessionId; }
+    }
+
     public void BeginRaid(string? mapKey)
     {
         lock (sync)
         {
+            if (!raidActive || (!string.IsNullOrEmpty(mapKey) &&
+                !string.Equals(activeMapKey, mapKey, StringComparison.OrdinalIgnoreCase)))
+            {
+                raidSessionId++;
+            }
             raidActive = true;
             activeMapKey = mapKey;
             current = null;
@@ -78,13 +89,13 @@ internal sealed class PlayerPositionStore
             raidActive = true;
             activeMapKey = mapKey;
             current = new PlayerPositionSnapshot(
+                raidSessionId,
                 mapKey,
                 position.Position.X,
                 position.Position.Y,
                 position.Position.Z,
                 position.Rotation,
-                position.Filename,
-                DateTimeOffset.Now);
+                position.Filename);
         }
         Changed?.Invoke(this, EventArgs.Empty);
     }

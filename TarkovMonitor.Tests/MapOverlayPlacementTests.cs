@@ -27,6 +27,20 @@ public sealed class MapOverlayPlacementTests
         Assert.Equal(new Point(-1795, -120), location);
     }
 
+    [Fact]
+    public void CapturedOffsetRestoresTheSameLocationOnNegativeCoordinateMonitor()
+    {
+        var workingArea = new Rectangle(-1920, -200, 1920, 1080);
+        var overlaySize = new Size(420, 420);
+        var original = new Point(-1640, 75);
+
+        var offset = MapOverlayPlacement.CaptureOffset(workingArea, overlaySize, original);
+        var restored = MapOverlayPlacement.Restore(
+            workingArea, overlaySize, offset.X, offset.Y);
+
+        Assert.Equal(original, restored);
+    }
+
     [Theory]
     [InlineData(1800, 900, 1560, 680)]
     [InlineData(-100, -100, 0, 0)]

@@ -22,6 +22,14 @@ internal static class MapOverlayPlacement
             new Point(workingArea.Left + offsetX, workingArea.Top + offsetY));
     }
 
+    public static Point CaptureOffset(Rectangle workingArea, Size overlaySize, Point location)
+    {
+        var clamped = Clamp(workingArea, overlaySize, location);
+        return new Point(
+            clamped.X - workingArea.Left,
+            clamped.Y - workingArea.Top);
+    }
+
     public static Point Clamp(Rectangle workingArea, Size overlaySize, Point location)
     {
         var maximumX = Math.Max(workingArea.Left, workingArea.Right - overlaySize.Width);

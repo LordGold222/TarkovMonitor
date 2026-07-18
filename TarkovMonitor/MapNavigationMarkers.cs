@@ -37,6 +37,26 @@ internal static class MapNavigationMarkers
                     new Position(item.x, item.y, item.z)))
                 .Select(item => new MapNavigationMarker(item.x, item.y, item.z, "▣",
                     Properties.Settings.Default.mapOverlayShowMarkerNames ? item.name : null, "btr")));
+        if (Properties.Settings.Default.mapOverlayShowQuests &&
+            TarkovTracker.ValidToken &&
+            TarkovTracker.CurrentProfileId == GameWatcher.CurrentProfile.Id)
+        {
+            var activeTaskIds = TarkovTracker.Progress.data.tasksProgress
+                .Where(task => !task.complete && !task.failed && !task.invalid)
+                .Select(task => task.id)
+                .ToHashSet(StringComparer.Ordinal);
+            markers.AddRange(QuestWaypointIndex.Get(map.id, activeTaskIds)
+                .Where(waypoint => IsOnLayer(definition, activeLayer, waypoint.Position))
+                .Select(waypoint => new MapNavigationMarker(
+                    waypoint.Position.X,
+                    waypoint.Position.Y,
+                    waypoint.Position.Z,
+                    "!",
+                    Properties.Settings.Default.mapOverlayShowMarkerNames
+                        ? $"{waypoint.TaskName} — {waypoint.ObjectiveDescription}"
+                        : null,
+                    "quest")));
+        }
         return markers;
     }
 

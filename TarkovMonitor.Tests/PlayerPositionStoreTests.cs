@@ -32,4 +32,19 @@ public sealed class PlayerPositionStoreTests
         Assert.Null(store.ActiveMapKey);
         Assert.Equal(3, changes);
     }
+
+    [Fact]
+    public void DuplicateBeginRaidKeepsTheSameSession()
+    {
+        var store = new PlayerPositionStore();
+
+        store.BeginRaid("customs");
+        var session = store.RaidSessionId;
+        store.BeginRaid("customs");
+
+        Assert.Equal(session, store.RaidSessionId);
+        store.EndRaid();
+        store.BeginRaid("customs");
+        Assert.Equal(session + 1, store.RaidSessionId);
+    }
 }

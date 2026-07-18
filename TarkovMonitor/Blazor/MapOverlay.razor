@@ -1,25 +1,24 @@
 @using Microsoft.JSInterop
 @inject TarkovMonitor.PlayerPositionStore PositionStore
 @inject TarkovMonitor.MapAssetCache AssetCache
+@inject TarkovMonitor.MapOverlayViewState ViewState
 @inject IJSRuntime JS
 @implements IDisposable
 
 <div class="map-overlay-shell">
-    <div id="map-overlay-surface" aria-hidden="true"></div>
-    <div id="map-overlay-markers" aria-hidden="true"></div>
-    <div id="map-overlay-marker" aria-hidden="true">
-        <div class="map-overlay-marker-arrow"></div>
+    <div id="map-overlay-world" aria-hidden="true">
+        <div id="map-overlay-surface"></div>
+        <div id="map-overlay-markers"></div>
+        <div id="map-overlay-marker">
+            <div class="map-overlay-marker-arrow"></div>
+        </div>
     </div>
     <div class="map-overlay-gradient"></div>
     <div class="map-overlay-heading">
         <span>@HeadingText</span>
-        @if (_snapshot is not null)
-        {
-            <span class="@(_isStale ? "map-overlay-stale" : "")">@AgeText</span>
-        }
     </div>
     <div class="map-overlay-status">@StatusText</div>
-    <div class="map-overlay-edit-hint">Ctrl+Shift+M to unlock</div>
+    <div class="map-overlay-edit-hint">@Properties.Settings.Default.mapOverlayMoveHotkey to unlock</div>
 </div>
 
 @code {
@@ -30,33 +29,16 @@
     private string? _loadedMapKey;
     private string? _error;
     private bool _ready;
-    private bool _isStale;
-    private readonly System.Threading.Timer _ageTimer;
+    private string? _renderedLayer;
+    private int _markerRevision;
+    private int _renderedMarkerRevision = -1;
     private CancellationTokenSource _assetCancellation = new();
-
-    public MapOverlay()
-    {
-        _ageTimer = new(_ => _ = InvokeAsync(UpdateAge), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
-    }
-
-    private string AgeText
-    {
-        get
-        {
-            if (_snapshot is null)
-            {
-                return "";
-            }
-            var age = Math.Max(0, (int)(DateTimeOffset.Now - _snapshot.CapturedAt).TotalSeconds);
-            return age == 0 ? "now" : $"{age}s ago";
-        }
-    }
 
     private string HeadingText => _definition is null
         ? "Map overlay"
         : _snapshot is null
             ? _definition.DisplayName
-            : $"{_definition.DisplayName} · {(_layer?.Name ?? "Ground")} · {_snapshot.Y:F2}m";
+            : $"{_definition.DisplayName} · {(_layer?.Name ?? "Ground")}";
 
     private string StatusText
     {
@@ -78,29 +60,30 @@
             {
                 return "Loading map…";
             }
-            if (_snapshot is null)
-            {
-                return "Take an EFT screenshot to locate yourself";
-            }
-            return _isStale ? "Position is stale—take another screenshot" : "";
+            return "";
         }
     }
 
     protected override void OnInitialized()
     {
         PositionStore.Changed += PositionStore_Changed;
+        ViewState.Changed += ViewState_Changed;
         Properties.Settings.Default.PropertyChanged += SettingsChanged;
         TarkovMonitor.TarkovDev.MapsUpdated += MapsUpdated;
+        TarkovMonitor.TarkovTracker.ProgressChanged += TrackerProgressChanged;
         ReadState();
     }
 
     private void MapsUpdated(object? sender, EventArgs e) =>
-        _ = InvokeAsync(async () => { await UpdateMarkersAsync(); StateHasChanged(); });
+        _ = InvokeAsync(async () => { _markerRevision++; await UpdateMarkersAsync(); StateHasChanged(); });
+
+    private void TrackerProgressChanged(object? sender, EventArgs e) =>
+        _ = InvokeAsync(async () => { _markerRevision++; await UpdateMarkersAsync(); StateHasChanged(); });
 
     private void SettingsChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName?.StartsWith("mapOverlayShow", StringComparison.Ordinal) == true)
-            _ = InvokeAsync(async () => { await UpdateMarkersAsync(); StateHasChanged(); });
+            _ = InvokeAsync(async () => { _markerRevision++; await UpdateMarkersAsync(); StateHasChanged(); });
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -110,7 +93,11 @@
             await LoadMapAsync();
         }
         await UpdateMarkerAsync();
+        await UpdateViewportAsync();
     }
+
+    private void ViewState_Changed(object? sender, EventArgs e) =>
+        _ = InvokeAsync(StateHasChanged);
 
     private void PositionStore_Changed(object? sender, EventArgs e)
     {
@@ -128,7 +115,6 @@
         _layer = _definition is not null && _snapshot is not null
             ? TarkovMonitor.MapOverlayLayerSelector.Select(_definition, _snapshot.X, _snapshot.Y, _snapshot.Z)
             : null;
-        _isStale = _snapshot is not null && DateTimeOffset.Now - _snapshot.CapturedAt > TimeSpan.FromSeconds(30);
         if (_loadedMapKey != _definition?.Key)
         {
             _ready = false;
@@ -182,8 +168,33 @@
             return;
         }
         await JS.InvokeVoidAsync("mapOverlay.updatePosition", _snapshot);
-        await JS.InvokeVoidAsync("mapOverlay.setLayer", _definition.BaseSvgLayer, _layer);
-        await UpdateMarkersAsync();
+        var layerKey = _layer is null
+            ? _definition.BaseSvgLayer
+            : $"{_layer.Name}:{_layer.SvgLayer}:{_layer.TileTemplate}";
+        if (_renderedLayer != layerKey)
+        {
+            await JS.InvokeVoidAsync("mapOverlay.setLayer", _definition.BaseSvgLayer, _layer);
+            _renderedLayer = layerKey;
+            _markerRevision++;
+        }
+        if (_renderedMarkerRevision != _markerRevision) await UpdateMarkersAsync();
+    }
+
+    private async Task UpdateViewportAsync()
+    {
+        double? left = null;
+        double? top = null;
+        if (_definition is not null && _snapshot is not null && _definition.PositionCalibrated)
+        {
+            var normalized = TarkovMonitor.MapOverlayProjection.Normalize(
+                _definition,
+                _snapshot.X,
+                _snapshot.Z);
+            left = normalized.Left;
+            top = normalized.Top;
+        }
+        var viewport = TarkovMonitor.MapOverlayViewport.Calculate(ViewState.Zoom, left, top);
+        await JS.InvokeVoidAsync("mapOverlay.setViewport", viewport.Scale, viewport.Left, viewport.Top);
     }
 
     private async Task UpdateMarkersAsync()
@@ -194,25 +205,17 @@
             return;
         }
         await JS.InvokeVoidAsync("mapOverlay.setMarkers", TarkovMonitor.MapNavigationMarkers.Get(_definition, _layer));
-    }
-
-    private void UpdateAge()
-    {
-        var stale = _snapshot is not null && DateTimeOffset.Now - _snapshot.CapturedAt > TimeSpan.FromSeconds(30);
-        if (stale != _isStale || _snapshot is not null)
-        {
-            _isStale = stale;
-            StateHasChanged();
-        }
+        _renderedMarkerRevision = _markerRevision;
     }
 
     public void Dispose()
     {
         PositionStore.Changed -= PositionStore_Changed;
+        ViewState.Changed -= ViewState_Changed;
         Properties.Settings.Default.PropertyChanged -= SettingsChanged;
         TarkovMonitor.TarkovDev.MapsUpdated -= MapsUpdated;
+        TarkovMonitor.TarkovTracker.ProgressChanged -= TrackerProgressChanged;
         _assetCancellation.Cancel();
         _assetCancellation.Dispose();
-        _ageTimer.Dispose();
     }
 }

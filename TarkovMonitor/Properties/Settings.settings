@@ -131,5 +131,20 @@
     <Setting Name="mapOverlayShowMarkerNames" Type="System.Boolean" Scope="User">
       <Value Profile="(Default)">True</Value>
     </Setting>
+    <Setting Name="mapOverlayMoveHotkey" Type="System.String" Scope="User">
+      <Value Profile="(Default)">Ctrl+Shift+M</Value>
+    </Setting>
+    <Setting Name="mapOverlayZoomHotkey" Type="System.String" Scope="User">
+      <Value Profile="(Default)">Ctrl+Shift+Z</Value>
+    </Setting>
+    <Setting Name="mapOverlayLargeHotkey" Type="System.String" Scope="User">
+      <Value Profile="(Default)">Ctrl+Shift+Alt+L</Value>
+    </Setting>
+    <Setting Name="mapOverlayZoomIndex" Type="System.Int32" Scope="User">
+      <Value Profile="(Default)">0</Value>
+    </Setting>
+    <Setting Name="mapOverlayShowQuests" Type="System.Boolean" Scope="User">
+      <Value Profile="(Default)">False</Value>
+    </Setting>
   </Settings>
 </SettingsFile>

@@ -130,12 +130,9 @@
             <div>
                 <MudSwitch @bind-Value="@NavigateMapOnPositionUpdateSwitch" Label="@LocalizationService.GetString("SwitchToTarkovDevMapOnPositionUpdate")" Color="Color.Info" />
             </div>
-            <div>
-                <MudSwitch @bind-Value="@AutomaticallyDeleteScreenshotsAfterRaid" Label="@LocalizationService.GetString("AutomaticallyDeleteScreenshotsAfterRaid")" Color="Color.Info" />
-            </div>
             <MudDivider Class="my-3" />
             <MudText Typo="Typo.subtitle1" Class="d-flex align-center"><MudIcon Icon="@Icons.Material.Filled.Map" Class="mr-2" />In-game map overlay</MudText>
-            <MudText Typo="Typo.body2">Shows a click-through map in borderless or windowed mode. Take an EFT screenshot to update your position. Press Ctrl+Shift+M, drag or resize the overlay anywhere across your monitors, then press Ctrl+Shift+M again to lock and save its placement.</MudText>
+            <MudText Typo="Typo.body2">Shows a click-through map in borderless or windowed mode. Use the move/resize shortcut, drag or resize the overlay anywhere across your monitors, then use the shortcut again to lock and save its placement.</MudText>
             <div>
                 <MudSwitch @bind-Value="@MapOverlayEnabled" Label="Enable in-game map overlay" Color="Color.Info" />
             </div>
@@ -147,12 +144,28 @@
                     <MudNumericField @bind-Value="@MapOverlayOpacity" T="int" Min="35" Max="100" Label="Opacity (%)" Variant="Variant.Outlined" Margin="Margin.Dense" />
                 </MudItem>
             </MudGrid>
+            <MudText Typo="Typo.subtitle2" Class="mt-2">Map overlay shortcuts</MudText>
+            <MudText Typo="Typo.body2">Enter shortcuts as combinations such as Ctrl+Shift+M. Each shortcut must include Ctrl, Shift, Alt, or Win and one other key.</MudText>
+            <MudGrid>
+                <MudItem xs="12" sm="4"><MudTextField @bind-Value="@MoveHotkeyDraft" Label="Move/resize mini-map" Variant="Variant.Outlined" Margin="Margin.Dense" /></MudItem>
+                <MudItem xs="12" sm="4"><MudTextField @bind-Value="@ZoomHotkeyDraft" Label="Cycle mini-map zoom" Variant="Variant.Outlined" Margin="Margin.Dense" /></MudItem>
+                <MudItem xs="12" sm="4"><MudTextField @bind-Value="@LargeMapHotkeyDraft" Label="Hold for large map" Variant="Variant.Outlined" Margin="Margin.Dense" /></MudItem>
+            </MudGrid>
+            @if (!string.IsNullOrWhiteSpace(HotkeyError))
+            {
+                <MudText Color="Color.Error" Typo="Typo.body2">@HotkeyError</MudText>
+            }
+            <MudButton @onclick="ApplyMapOverlayHotkeys" Variant="Variant.Outlined" Color="Color.Info" Size="Size.Small">Apply shortcuts</MudButton>
+            <MudButton @onclick="ResetMapOverlayHotkeys" Variant="Variant.Text" Color="Color.Default" Size="Size.Small">Reset defaults</MudButton>
             <MudText Typo="Typo.subtitle2" Class="mt-2">Automatic position screenshots</MudText>
             <MudSwitch @bind-Value="@AutomaticScreenshotsEnabled" Label="Automatically take EFT screenshots during raids" Color="Color.Info" />
             <MudNumericField @bind-Value="@AutomaticScreenshotIntervalSeconds" T="int" Min="5" Max="300"
                              Disabled="@(!AutomaticScreenshotsEnabled)" Label="Screenshot interval (seconds)"
                              HelperText="Only runs while EFT is foreground. This simulates your configured screenshot key; use at your discretion."
                              Variant="Variant.Outlined" Margin="Margin.Dense" />
+            <MudSwitch @bind-Value="@AutomaticallyDeleteScreenshotsAfterRaid"
+                       Label="@LocalizationService.GetString("AutomaticallyDeleteScreenshotsAfterRaid")"
+                       Color="Color.Info" />
             <MudText Typo="Typo.subtitle2" Class="mt-2">Mini-map markers</MudText>
             <MudGrid>
                 <MudItem xs="6"><MudSwitch @bind-Value="@ShowPmcExtracts" Label="PMC extracts" Color="Color.Info" /></MudItem>
@@ -161,8 +174,10 @@
                 <MudItem xs="6"><MudSwitch @bind-Value="@ShowTransits" Label="Transits" Color="Color.Info" /></MudItem>
                 <MudItem xs="6"><MudSwitch @bind-Value="@ShowHazards" Label="Hazards" Color="Color.Info" /></MudItem>
                 <MudItem xs="6"><MudSwitch @bind-Value="@ShowBtrStops" Label="BTR stops" Color="Color.Info" /></MudItem>
-                <MudItem xs="12"><MudSwitch @bind-Value="@ShowMarkerNames" Label="Show extract and transit names" Color="Color.Info" /></MudItem>
+                <MudItem xs="6"><MudSwitch @bind-Value="@ShowQuests" Label="Active quest waypoints" Color="Color.Info" /></MudItem>
+                <MudItem xs="12"><MudSwitch @bind-Value="@ShowMarkerNames" Label="Show marker names and quest descriptions" Color="Color.Info" /></MudItem>
             </MudGrid>
+            <MudText Typo="Typo.caption">Quest waypoints require valid TarkovTracker data for the current profile. Only objectives with map coordinates can be displayed.</MudText>
             <MudSelect @bind-Value="@MapOverrideSelect" T="string" Label="@LocalizationService.GetString("OfflineMap")" ShrinkLabel="true" HelperText="@LocalizationService.GetString("MapToUseForOfflineRaids")" AnchorOrigin="Origin.BottomCenter" xs="3">
                 <MudSelectItem T="string" Value="@string.Empty">@LocalizationService.GetString("None")</MudSelectItem>
                 @foreach (var map in TarkovDev.Maps)
@@ -216,6 +231,9 @@
         base.OnInitialized();
         PlaybackDevices = Sound.GetPlaybackDevices();
         AvailableLanguages = LocalizationService.GetAvailableLanguages();
+        MoveHotkeyDraft = Properties.Settings.Default.mapOverlayMoveHotkey;
+        ZoomHotkeyDraft = Properties.Settings.Default.mapOverlayZoomHotkey;
+        LargeMapHotkeyDraft = Properties.Settings.Default.mapOverlayLargeHotkey;
         LocalizationService.LanguageChanged += OnLanguageChanged;
     }
 
@@ -611,7 +629,7 @@
 			FileName = url,
 			UseShellExecute = true,
 		};
-        Process.Start(psi);
+        using var process = Process.Start(psi);
     }
 
     private string GetCustomSoundsPath()
@@ -718,8 +736,53 @@
     public bool ShowTransits { get => Properties.Settings.Default.mapOverlayShowTransits; set { Properties.Settings.Default.mapOverlayShowTransits = value; SaveSettings(); } }
     public bool ShowHazards { get => Properties.Settings.Default.mapOverlayShowHazards; set { Properties.Settings.Default.mapOverlayShowHazards = value; SaveSettings(); } }
     public bool ShowBtrStops { get => Properties.Settings.Default.mapOverlayShowBtrStops; set { Properties.Settings.Default.mapOverlayShowBtrStops = value; SaveSettings(); } }
+    public bool ShowQuests { get => Properties.Settings.Default.mapOverlayShowQuests; set { Properties.Settings.Default.mapOverlayShowQuests = value; SaveSettings(); } }
     public bool ShowMarkerNames { get => Properties.Settings.Default.mapOverlayShowMarkerNames; set { Properties.Settings.Default.mapOverlayShowMarkerNames = value; SaveSettings(); } }
     private static void SaveSettings() => Properties.Settings.Default.Save();
+
+    private string MoveHotkeyDraft { get; set; } = MapOverlayHotkeyConfiguration.DefaultMove;
+    private string ZoomHotkeyDraft { get; set; } = MapOverlayHotkeyConfiguration.DefaultZoom;
+    private string LargeMapHotkeyDraft { get; set; } = MapOverlayHotkeyConfiguration.DefaultLargeMap;
+    private string HotkeyError { get; set; } = "";
+
+    private async Task ApplyMapOverlayHotkeys()
+    {
+        if (!MapOverlayHotkeyConfiguration.TryCreate(
+                MoveHotkeyDraft,
+                ZoomHotkeyDraft,
+                LargeMapHotkeyDraft,
+                out var configuration,
+                out var error))
+        {
+            HotkeyError = error;
+            return;
+        }
+
+        var result = await MapOverlayHotkeyCoordinator.ApplyAsync(configuration);
+        if (!result.Success)
+        {
+            HotkeyError = result.Error;
+            return;
+        }
+
+        MoveHotkeyDraft = configuration.Move.ToString();
+        ZoomHotkeyDraft = configuration.Zoom.ToString();
+        LargeMapHotkeyDraft = configuration.LargeMap.ToString();
+        Properties.Settings.Default.mapOverlayMoveHotkey = MoveHotkeyDraft;
+        Properties.Settings.Default.mapOverlayZoomHotkey = ZoomHotkeyDraft;
+        Properties.Settings.Default.mapOverlayLargeHotkey = LargeMapHotkeyDraft;
+        Properties.Settings.Default.Save();
+        HotkeyError = "";
+        messageLog.AddMessage("Map overlay shortcuts updated.", "update");
+    }
+
+    private async Task ResetMapOverlayHotkeys()
+    {
+        MoveHotkeyDraft = MapOverlayHotkeyConfiguration.DefaultMove;
+        ZoomHotkeyDraft = MapOverlayHotkeyConfiguration.DefaultZoom;
+        LargeMapHotkeyDraft = MapOverlayHotkeyConfiguration.DefaultLargeMap;
+        await ApplyMapOverlayHotkeys();
+    }
 
     public bool AutomaticallyDeleteScreenshotsAfterRaid
     {

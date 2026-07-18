@@ -44,6 +44,7 @@ namespace TarkovMonitor
         public static event EventHandler<EventArgs>? TokenValidated;
         public static event EventHandler<EventArgs>? TokenInvalid;
         public static event EventHandler<EventArgs>? ProgressRetrieved;
+        public static event EventHandler<EventArgs>? ProgressChanged;
         public static Dictionary<string, string> Domains = new() {
             { "tarkovtracker.io", "TarkovTracker.io" },
             { "tarkovtracker.org", "TarkovTracker.org" },
@@ -79,7 +80,9 @@ namespace TarkovMonitor
         {
             currentApiBaseUrl = GetApiBaseUrl(Properties.Settings.Default.tarkovTrackerDomain);
             usingLegacyOrgApi = false;
+            var previousClient = api?.Client;
             api = CreateAPI(currentApiBaseUrl);
+            previousClient?.Dispose();
             clientGeneration++;
             ResetValidationState();
             return api;
@@ -101,7 +104,9 @@ namespace TarkovMonitor
 
                 currentApiBaseUrl = "https://tarkovtracker.org/api/v2";
                 usingLegacyOrgApi = true;
+                var previousClient = api.Client;
                 api = CreateAPI(currentApiBaseUrl);
+                previousClient.Dispose();
                 clientGeneration++;
                 ResetValidationState();
                 return true;
@@ -146,6 +151,7 @@ namespace TarkovMonitor
             validatedClientGeneration = -1;
             validatedProfile = "";
             validatedToken = "";
+            ProgressChanged?.Invoke(null, EventArgs.Empty);
         }
 
         public static string GetToken(string profileId)
@@ -300,6 +306,7 @@ namespace TarkovMonitor
             {
                 await api.SetTaskStatus(questId, TaskStatusBody.From(status), validatedToken);
                 SyncStoredStatus(questId, status);
+                ProgressChanged?.Invoke(null, EventArgs.Empty);
             }
             catch (ApiException ex)
             {
@@ -324,11 +331,11 @@ namespace TarkovMonitor
                         {
                             continue;
                         }
-                        if (failCondition.task == questId && failCondition.status.Contains("complete"))
+                        if (failCondition.task.id == questId && failCondition.status.Contains("complete"))
                         {
                             foreach (var taskStatus in Progress.data.tasksProgress)
                             {
-                                if (taskStatus.id == failCondition.task)
+                                if (taskStatus.id == failCondition.task.id)
                                 {
                                     taskStatus.failed = true;
                                     break;
@@ -388,6 +395,7 @@ namespace TarkovMonitor
                 {
                     SyncStoredStatus(kvp.Key, kvp.Value);
                 }
+                ProgressChanged?.Invoke(null, EventArgs.Empty);
             }
             catch (ApiException ex)
             {
@@ -410,6 +418,7 @@ namespace TarkovMonitor
             {
                 Progress = await api.GetProgress(validatedToken);
                 ProgressRetrieved?.Invoke(null, new EventArgs());
+                ProgressChanged?.Invoke(null, EventArgs.Empty);
                 return Progress;
             }
             catch (ApiException ex)
@@ -468,6 +477,7 @@ namespace TarkovMonitor
             validatedProfile = currentProfile;
             validatedToken = apiToken;
             ProgressRetrieved?.Invoke(null, new EventArgs());
+            ProgressChanged?.Invoke(null, EventArgs.Empty);
             TokenValidated?.Invoke(null, new EventArgs());
             return response;
         }
@@ -506,7 +516,6 @@ namespace TarkovMonitor
         public class ProgressResponse
         {
             public ProgressResponseData data { get; set; } = new();
-            public ProgressResponseMeta meta { get; set; } = new();
         }
 
         public class ProgressResponseData
@@ -514,9 +523,7 @@ namespace TarkovMonitor
             public List<ProgressResponseTask> tasksProgress { get; set; } = new();
             public List<ProgressResponseHideoutModules> hideoutModulesProgress { get; set; } = new();
             public string? displayName { get; set; }
-            public string userId { get; set; }
             public int playerLevel { get; set; }
-            public int gameEdition { get; set; }
             public string pmcFaction { get; set; }
         }
 
@@ -531,10 +538,6 @@ namespace TarkovMonitor
         {
             public string id { get; set; }
             public bool complete { get; set; }
-        }
-        public class ProgressResponseMeta
-        {
-            public string self { get; set; }
         }
         public class TaskStatusBody
         {
