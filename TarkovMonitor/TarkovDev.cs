@@ -1,17 +1,32 @@
-﻿using Newtonsoft.Json.Linq;
+﻿using System.Net.Http.Json;
+using System.Net;
 using Refit;
 
 namespace TarkovMonitor
 {
     public class TarkovDev
     {
-        private static readonly HttpClient jsonClient = new()
+        private static readonly HttpClient dataClient = new(new HttpClientHandler
         {
-            BaseAddress = new Uri("https://json.tarkov.dev"),
+            AutomaticDecompression =
+                DecompressionMethods.GZip |
+                DecompressionMethods.Deflate |
+                DecompressionMethods.Brotli,
+        })
+        {
+            BaseAddress = new Uri("https://json.tarkov.dev/"),
+            Timeout = TimeSpan.FromSeconds(60),
             DefaultRequestHeaders = {
                 { "User-Agent", $"{System.Reflection.Assembly.GetExecutingAssembly().GetName().Name}/{System.Reflection.Assembly.GetExecutingAssembly().GetName().Version}" },
             }
         };
+        private static readonly TarkovJsonDataLoader dataLoader = new(
+            dataClient,
+            Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "TarkovMonitor",
+                "DataCache",
+                "v1"));
 
         private static readonly HttpClient managerClient = new HttpClient {
             BaseAddress = new Uri("https://manager.tarkov.dev/api"),
@@ -46,21 +61,12 @@ namespace TarkovMonitor
         }
         private static ITarkovDevPlayersAPI playersApi = RestService.For<ITarkovDevPlayersAPI>("https://player.tarkov.dev");*/
 
-        internal interface ITarkovDevPlayerJsonAPI
-        {
-            [Get("/profile/index.json")]
-            Task<Dictionary<string, string>> GetPlayerNames();
-        }
-        private static ITarkovDevPlayerJsonAPI playerJsonApi = RestService.For<ITarkovDevPlayerJsonAPI>(playersClient);
-
-        private static readonly System.Timers.Timer updateTimer = new() {
-            AutoReset = true,
-            Enabled = false, 
-            Interval = TimeSpan.FromMinutes(20).TotalMilliseconds
-        };
+        private static readonly SemaphoreSlim updateLock = new(1, 1);
 
         public static List<Task> Tasks { get; private set; } = new();
         public static List<Map> Maps { get; private set; } = new();
+        private static IReadOnlyDictionary<string, Map> MapsByNameId { get; set; } =
+            new Dictionary<string, Map>(StringComparer.OrdinalIgnoreCase);
         public static event EventHandler? MapsUpdated;
         public static List<Item> Items { get; private set; } = new();
         private static IReadOnlyDictionary<string, Item> ItemsById { get; set; } = new Dictionary<string, Item>();
@@ -69,147 +75,55 @@ namespace TarkovMonitor
         public static List<PlayerLevel> PlayerLevels { get; private set; } = new();
         public static DateTime ScavAvailableTime { get; set; } = DateTime.Now;
         public static DateTime LastActivity { get; set; } = DateTime.MinValue;
-        public static Dictionary<string, string> PlayerNames { get; private set; } = new();
+        private static string? currentPlayerAccountId;
+        private static string? currentPlayerName;
 
         private static Dictionary<ProfileType, int> ScavCooldownBaseValues = new() {
             { ProfileType.Regular, 1500 },
             { ProfileType.PVE, 1500 },
         };
 
-        private async static Task<JObject> GetJObject(string path) {
-            var response = await jsonClient.GetAsync(path);
-            response.EnsureSuccessStatusCode();
-            string responseBody = await response.Content.ReadAsStringAsync();
-            return JObject.Parse(responseBody);
-        }
-
-        private async static Task<T> JsonApiRequest<T>(string path, string lang = null)
-        {
-            JObject data = null;
-            Dictionary<string, string> langData = new();
-            Dictionary<string, string> langDataFallback = new();
-            var dataTask = GetJObject(path);
-            var langDataTask = System.Threading.Tasks.Task.FromResult(new JObject());
-            var langDataFallbackTask = System.Threading.Tasks.Task.FromResult(new JObject());
-            if (lang != null)
-            {
-                langDataTask = GetJObject($"{path}_{lang}");
-                if (lang != "en")
-                {
-                    langDataFallbackTask = GetJObject($"{path}_en");
-                }
-            }
-            await System.Threading.Tasks.Task.WhenAll(dataTask, langDataTask, langDataFallbackTask);
-            if (dataTask.IsFaulted)
-            {
-                throw dataTask.Exception.InnerException;
-            }
-            data = dataTask.Result;
-            if (lang == null || !data.ContainsKey("translations"))
-            {
-                return data.ToObject<T>();
-            }
-            if (langDataTask.IsFaulted)
-            {
-                throw langDataTask.Exception.InnerException;
-            }
-            langData = langDataTask.Result.ToObject<LocalizationResponse>().data;
-            if (lang != "en")
-            {
-                if (langDataFallbackTask.IsFaulted)
-                {
-                    throw langDataFallbackTask.Exception.InnerException;
-                }
-                langDataFallback = langDataFallbackTask.Result.ToObject<LocalizationResponse>().data;
-            }
-            foreach (var jPath in data["translations"].ToObject<string[]>())
-            {
-                foreach (JValue translationTarget in data.SelectTokens(jPath))
-                {
-                    var translatedValue = translationTarget.Value<string>();
-                    if (langData.ContainsKey(translatedValue))
-                    {
-                        translatedValue = langData[translatedValue];
-                    }
-                    else if (langDataFallback.ContainsKey(translatedValue))
-                    {
-                        translatedValue = langDataFallback[translatedValue];
-                    }
-                    else
-                    {
-                        continue;
-                    }
-                    translationTarget.Value = translatedValue;
-                }
-            }
-            return data.ToObject<T>();
-        }
-
-        public async static Task<List<Task>> GetTasks()
-        {
-            var response = await JsonApiRequest<TasksResponse>($"{GameWatcher.CurrentProfile.Type.ToString().ToLower()}/tasks", Properties.Settings.Default.language);
-            Tasks = response.data.tasks.Values.ToList();
-            return Tasks;
-        }
-
-        public async static Task<List<Map>> GetMaps()
-        {
-            var response = await JsonApiRequest<MapsResponse>($"{GameWatcher.CurrentProfile.Type.ToString().ToLower()}/maps", Properties.Settings.Default.language);
-            Maps = response.data.maps.Values.ToList();
-            MapsUpdated?.Invoke(null, EventArgs.Empty);
-            return Maps;
-        }
-        public async static Task<List<Item>> GetItems()
-        {
-            var response = await JsonApiRequest<ItemsResponse>($"{GameWatcher.CurrentProfile.Type.ToString().ToLower()}/items", Properties.Settings.Default.language);
-            Items = response.data.items.Values.ToList();
-            ItemsById = Items.ToDictionary(item => item.id);
-            foreach (var item in Items)
-            {
-                if (item.types.Contains("gun"))
-                {
-                    if (item.properties?.defaultPreset != null)
-                    {
-                        var defaultPreset = Items.Find(i => i.id == item.properties.defaultPreset);
-                        if (defaultPreset == null)
-                        {
-                            continue;
-                        }
-                        item.width = defaultPreset.width;
-                        item.height = defaultPreset.height;
-                        item.iconLink = defaultPreset.iconLink;
-                        item.gridImageLink = defaultPreset.gridImageLink;
-                    }
-                }
-            }
-            PlayerLevels = response.data.playerLevels;
-            ScavCooldownBaseValues[GameWatcher.CurrentProfile.Type] = response.data.settings.scavCooldownSeconds;
-            return Items;
-        }
-
         public static Item? FindItem(string id) => ItemsById.TryGetValue(id, out var item) ? item : null;
-        public async static Task<List<Trader>> GetTraders()
+        public static Map? FindMapByNameId(string? nameId) =>
+            nameId != null && MapsByNameId.TryGetValue(nameId, out var map) ? map : null;
+        public async static System.Threading.Tasks.Task<TarkovDataLoadResult> UpdateApiData()
         {
-            var response = await JsonApiRequest<TradersResponse>($"{GameWatcher.CurrentProfile.Type.ToString().ToLower()}/traders", Properties.Settings.Default.language);
-            Traders = response.data.Values.ToList();
-            return Traders;
-        }
-        public async static Task<List<HideoutStation>> GetHideout()
-        {
-            var response = await JsonApiRequest<HideoutResponse>($"{GameWatcher.CurrentProfile.Type.ToString().ToLower()}/hideout", Properties.Settings.Default.language);
-            Stations = response.data.Values.ToList();
-            return Stations;
-        }
-        public async static System.Threading.Tasks.Task UpdateApiData()
-        {
-            List<System.Threading.Tasks.Task> tasks = new() { 
-                GetTasks(),
-                GetMaps(),
-                GetItems(),
-                GetTraders(),
-                GetHideout(),
-            };
-            await System.Threading.Tasks.Task.WhenAll(tasks);
+            await updateLock.WaitAsync();
+            try
+            {
+                var profileType = GameWatcher.CurrentProfile.Type;
+                var mode = profileType == ProfileType.PVE ? "pve" : "regular";
+                var result = await dataLoader.LoadAsync(
+                    mode,
+                    Properties.Settings.Default.language);
+                var snapshot = result.Snapshot;
+
+                var itemsById = snapshot.Items.ToDictionary(item => item.id);
+                var mapsByNameId = snapshot.Maps
+                    .Where(map => !string.IsNullOrEmpty(map.nameId))
+                    .ToDictionary(map => map.nameId, StringComparer.OrdinalIgnoreCase);
+
+                Items = snapshot.Items;
+                ItemsById = itemsById;
+                Maps = snapshot.Maps;
+                MapsByNameId = mapsByNameId;
+                Tasks = snapshot.Tasks;
+                QuestWaypointIndex.Rebuild(Tasks);
+                Traders = snapshot.Traders;
+                Stations = snapshot.Stations;
+                PlayerLevels = snapshot.PlayerLevels;
+                if (snapshot.ScavCooldownSeconds > 0)
+                {
+                    lock (ScavCooldownBaseValues)
+                        ScavCooldownBaseValues[profileType] = snapshot.ScavCooldownSeconds;
+                }
+                MapsUpdated?.Invoke(null, EventArgs.Empty);
+                return result;
+            }
+            finally
+            {
+                updateLock.Release();
+            }
         }
 
         public async static Task<DataSubmissionResponse> PostQueueTime(string mapNameId, int queueTime, string type, ProfileType gameMode)
@@ -252,19 +166,39 @@ namespace TarkovMonitor
             }
         }
 
-        public async static Task<Dictionary<string, string>> UpdatePlayerNames()
+        public async static System.Threading.Tasks.Task UpdatePlayerName()
         {
-            PlayerNames = await playerJsonApi.GetPlayerNames();
-            return PlayerNames;
+            var profile = GameWatcher.CurrentProfile;
+            if (string.IsNullOrWhiteSpace(profile.AccountId)) return;
+            try
+            {
+                var mode = profile.Type == ProfileType.PVE ? "pve" : "regular";
+                using var response = await playersClient.GetAsync(
+                    $"https://player.tarkov.dev/account/{Uri.EscapeDataString(profile.AccountId)}?gameMode={mode}");
+                response.EnsureSuccessStatusCode();
+                var json = System.Text.Json.Nodes.JsonNode.Parse(
+                    await response.Content.ReadAsStringAsync());
+                currentPlayerName = json?["info"]?["nickname"]?.GetValue<string>();
+                currentPlayerAccountId = profile.AccountId;
+            }
+            catch
+            {
+                currentPlayerAccountId = null;
+                currentPlayerName = null;
+            }
+        }
+
+        public static System.Threading.Tasks.Task UpdatePlayerNames() => UpdatePlayerName();
+
+        public static void StartAutoUpdates()
+        {
         }
 
         public static string GetPlayerName(Profile profile)
         {
-            if (PlayerNames.ContainsKey(profile.AccountId))
-            {
-                return PlayerNames[profile.AccountId];
-            }
-            return profile.AccountId;
+            return profile.AccountId == currentPlayerAccountId && !string.IsNullOrWhiteSpace(currentPlayerName)
+                ? currentPlayerName
+                : profile.AccountId;
         }
 
         /*public async static Task<int> GetExperience(int accountId)
@@ -298,7 +232,7 @@ namespace TarkovMonitor
 
         public static int GetLevel(int experience)
         {
-            if (experience == 0)
+            if (experience == 0 || PlayerLevels.Count == 0)
             {
                 return 0;
             }
@@ -313,97 +247,71 @@ namespace TarkovMonitor
                 }
                 if (totalExp > experience)
                 {
-                    return PlayerLevels[i - 1].level;
+                    return i == 0 ? levelData.level : PlayerLevels[i - 1].level;
                 }
             }
             return PlayerLevels[PlayerLevels.Count - 1].level;
         }
 
-        public static void StartAutoUpdates()
-        {
-            updateTimer.Elapsed -= UpdateTimer_Elapsed;
-            updateTimer.Elapsed += UpdateTimer_Elapsed;
-            updateTimer.Enabled = true;
-        }
-
-        public static void StopAutoUpdates()
-        {
-            updateTimer.Stop();
-            updateTimer.Elapsed -= UpdateTimer_Elapsed;
-        }
-
-        private static void UpdateTimer_Elapsed(object? sender, System.Timers.ElapsedEventArgs e)
-        {
-            if (DateTime.Now.Subtract(LastActivity).TotalMinutes > 5)
-            {
-                return;
-            }
-            UpdateApiData();
-        }
-
-        public class JsonApiResponse
-        {
-            public object data { get; set; }
-            public List<string>? translations { get; set; }
-        }
-
-        public class LocalizationResponse : JsonApiResponse
-        {
-            public Dictionary<string, string> data { get; set; }
-        }
-
-        public class TasksResponse : JsonApiResponse
-        {
-            public TasksJsonContent data {  get; set; }
-        }
-
-        public class TasksJsonContent
-        {
-            public Dictionary<string, Task> tasks { get; set; }
-        }
-
         public class Task
         {
-            public string id { get; set; }
-            public string name { get; set; }
-            public string normalizedName { get; set; }
+            public string id { get; set; } = "";
+            public string name { get; set; } = "";
+            public string normalizedName { get; set; } = "";
             public string? wikiLink { get; set; }
             public bool restartable { get; set; }
-            public List<TaskFailCondition> failConditions { get; set; }
+            public List<TaskFailCondition> failConditions { get; set; } = new();
+            public List<TaskObjective> objectives { get; set; } = new();
+        }
+
+        public class TaskObjective
+        {
+            public string id { get; set; } = "";
+            public string description { get; set; } = "";
+            public string type { get; set; } = "";
+            public bool optional { get; set; }
+            public List<TaskObjectiveZone> zones { get; set; } = new();
+        }
+
+        public class TaskObjectiveZone
+        {
+            public string id { get; set; } = "";
+            public string mapId { get; set; } = "";
+            public Position position { get; set; } = new();
         }
 
         public class TaskFailCondition
         {
-            public string? task { get; set; }
-            public List<string>? status { get; set; }
+            public TaskReference? task { get; set; }
+            public List<string> status { get; set; } = new();
         }
 
-        public class MapsResponse : JsonApiResponse
+        public class TaskReference
         {
-            public MapsJsonContent data { get; set; }
-        }
-
-        public class MapsJsonContent
-        {
-            public Dictionary<string, Map> maps { get; set; }
+            public string id { get; set; } = "";
         }
 
         public class Map
         {
-            public string id { get; set; }
-            public string name { get; set; }
-            public string nameId { get; set; }
-            public string normalizedName { get; set; }
-            public string scenePath { get; set; }
-            public List<BossSpawn> bosses { get; set; }
+            private static readonly HashSet<string> Goons = new(StringComparer.Ordinal)
+            {
+                "bossKnight", "followerBigPipe", "followerBirdEye",
+                "knight", "big-pipe", "birdeye"
+            };
+            public string id { get; set; } = "";
+            public string name { get; set; } = "";
+            public string nameId { get; set; } = "";
+            public string normalizedName { get; set; } = "";
+            public string scenePath { get; set; } = "";
+            public List<BossSpawn> bosses { get; set; } = new();
             public List<MapExtract> extracts { get; set; } = new();
             public List<MapTransit> transits { get; set; } = new();
             public List<MapHazard> hazards { get; set; } = new();
             public List<MapBtrStop> btrStops { get; set; } = new();
             public bool HasGoons()
             {
-                List<string> goons = new() { "bossKnight", "followerBigPipe", "followerBirdEye" };
-                return bosses.Any(spawn => goons.Contains(spawn.mob) || spawn.escorts.Any(e => goons.Contains(e.mob)));
+                return bosses.Any(spawn => Goons.Contains(spawn.boss?.normalizedName ?? "") ||
+                    spawn.escorts.Any(e => Goons.Contains(e.boss?.normalizedName ?? "")));
             }
         }
         public class MapMarker
@@ -411,13 +319,10 @@ namespace TarkovMonitor
             public string id { get; set; } = "";
             public string name { get; set; } = "";
             public Position position { get; set; } = new();
-            public List<Position> outline { get; set; } = new();
-            public float? top { get; set; }
-            public float? bottom { get; set; }
         }
         public class MapExtract : MapMarker { public string faction { get; set; } = "shared"; }
         public class MapTransit : MapMarker { public string description { get; set; } = ""; }
-        public class MapHazard : MapMarker { public string hazardType { get; set; } = ""; }
+        public class MapHazard : MapMarker { }
         public class MapBtrStop
         {
             public string name { get; set; } = "";
@@ -427,40 +332,31 @@ namespace TarkovMonitor
         }
         public class BossEscort
         {
-            public string mob { get; set; }
+            public Boss? boss { get; set; }
         }
         public class BossSpawn
         {
-            public string mob { get; set; }
-            public List<BossEscort> escorts { get; set; }
+            public Boss? boss { get; set; }
+            public List<BossEscort> escorts { get; set; } = new();
         }
-        public class ItemsResponse : JsonApiResponse
+        public class Boss
         {
-            public ItemsJsonContent data { get; set; }
-        }
-
-        public class ItemsJsonContent
-        {
-            public Dictionary<string, Item> items { get; set; }
-            public List<PlayerLevel> playerLevels { get; set; }
-            public GameSettings settings { get; set; }
+            public string normalizedName { get; set; } = "";
         }
         public class Item
         {
-            public string id { get; set; }
-            public string name { get; set; }
+            public string id { get; set; } = "";
+            public string name { get; set; } = "";
             public int width { get; set; }
             public int height { get; set; }
-			public string link { get; set; }
-			public string iconLink { get; set; }
-            public string gridImageLink { get; set; }
-            public string image512pxLink { get; set; }
-            public List<string> types { get; set; }
+			public string link { get; set; } = "";
+            public string gridImageLink { get; set; } = "";
+            public List<string>? types { get; set; }
             public ItemProperties? properties { get; set; }
         }
         public class ItemProperties
         {
-            public string? defaultPreset { get; set; }
+            public Item? defaultPreset { get; set; }
         }
 
         public class GameSettings
@@ -468,16 +364,12 @@ namespace TarkovMonitor
             public int scavCooldownSeconds { get; set; }
         }
 
-        public class TradersResponse : JsonApiResponse
-        {
-            public Dictionary<string, Trader> data { get; set; }
-        }
         public class Trader
         {
-            public string id { get; set; }
-            public string name { get; set; }
-            public string normalizedName { get; set; }
-            public List<TraderReputationLevel> reputationLevels { get; set; }
+            public string id { get; set; } = "";
+            public string name { get; set; } = "";
+            public string normalizedName { get; set; } = "";
+            public List<TraderReputationLevel> reputationLevels { get; set; } = new();
         }
         public class TraderReputationLevel
         {
@@ -485,27 +377,23 @@ namespace TarkovMonitor
             public decimal scavCooldownModifier { get; set; }
         }
 
-        public class HideoutResponse : JsonApiResponse
-        {
-            public Dictionary<string, HideoutStation> data { get; set; }
-        }
         public class HideoutStation
         {
-            public string id { get; set; }
-            public string name { get; set; }
-            public string normalizedName { get; set; }
-            public List<StationLevel> levels { get; set; }
+            public string id { get; set; } = "";
+            public string name { get; set; } = "";
+            public string normalizedName { get; set; } = "";
+            public List<StationLevel> levels { get; set; } = new();
         }
         public class StationLevel
         {
-            public string id { get; set; }
+            public string id { get; set; } = "";
             public int level { get; set; }
-            public List<StationBonus> bonuses { get; set; }
+            public List<StationBonus> bonuses { get; set; } = new();
         }
         public class StationBonus
         {
-            public string type { get; set; }
-            public string name { get; set; }
+            public string type { get; set; } = "";
+            public string name { get; set; } = "";
             public decimal value { get; set; }
         }
         public class PlayerLevel
@@ -560,7 +448,9 @@ namespace TarkovMonitor
 
         public static int ScavCooldownSeconds()
         {
-            decimal baseTimer = Convert.ToDecimal(ScavCooldownBaseValues[GameWatcher.CurrentProfile.Type]);
+            decimal baseTimer;
+            lock (ScavCooldownBaseValues)
+                baseTimer = Convert.ToDecimal(ScavCooldownBaseValues[GameWatcher.CurrentProfile.Type]);
 
             decimal hideoutBonus = 0;
             foreach (var station in Stations)
