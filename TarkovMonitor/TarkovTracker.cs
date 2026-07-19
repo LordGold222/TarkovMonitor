@@ -131,13 +131,13 @@ namespace TarkovMonitor
             {
                 return await api.TestToken(token);
             }
-            catch (HttpRequestException ex) when (IsTlsNegotiationFailure(ex) && TryUseLegacyOrgAPI())
+            catch (ApiRequestException ex) when (IsTlsNegotiationFailure(ex) && TryUseLegacyOrgAPI())
             {
                 try
                 {
                     return await api.TestToken(token);
                 }
-                catch (HttpRequestException fallbackException) when (IsTlsNegotiationFailure(fallbackException))
+                catch (ApiRequestException fallbackException) when (IsTlsNegotiationFailure(fallbackException))
                 {
                     throw new Exception("TarkovTracker.org could not establish a secure connection using either its TLS 1.3 API host or its Windows 10-compatible legacy endpoint.", fallbackException);
                 }

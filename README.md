@@ -42,6 +42,13 @@ Head on over to the [latest release](https://github.com/the-hideout/TarkovMonito
 
 Once downloaded, extract the zip and run the `TarkovMonitor.exe` executable included within the bundle. Enjoy!
 
+Current releases require Windows 10 or Windows 11. The downloadable release is
+self-contained, so a separate .NET installation is not required.
+TarkovMonitor uses the Microsoft Edge WebView2 Evergreen Runtime for its user
+interface and map overlay. Windows normally keeps that runtime updated, and
+TarkovMonitor will offer Microsoft's Evergreen installer if the runtime is
+missing.
+
 ## Setup
 
 On its own, TarkovMonitor will play audio notifications (e.g., when you match into a raid and when the raid begins). But its most useful features are unlocked when used in conjunction with other tools.

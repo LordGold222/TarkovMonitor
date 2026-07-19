@@ -13,7 +13,7 @@
         {
             <MudAlert Severity="Severity.Info">@LocalizationService.GetString("YouArentInAGroupOrHavePartyMembersYet")</MudAlert>
         }else{
-            <MudTabs Elevation="3" Rounded="true" Centered="true" PanelClass="pa-3">
+            <MudTabs Elevation="3" Rounded="true" Centered="true" TabPanelsClass="pa-3">
                 @foreach (KeyValuePair<string, GroupMember> member in groupManager.GroupMembers)
                 {
                     <MudTabPanel Text="@member.Key" Icon="@Icons.Material.Filled.Person">

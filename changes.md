@@ -12,6 +12,22 @@ The work had three main goals:
 
 TarkovMonitor remains an external Windows application. It watches files that EFT creates, stores a small amount of state, and draws the minimap in its own transparent window. It does not attach to EFT, inspect EFT process memory, or render inside the game process. That describes the implementation, but it should not be interpreted as official BattlEye or Battlestate Games approval.
 
+## .NET 10 and dependency modernization
+
+The application and test projects now target `net10.0-windows` instead of the unsupported .NET 6 target. Both publish profiles and the GitHub build/release workflows use the same target, so local builds and release artifacts no longer depend on different framework generations. Release builds remain self-contained, single-file, ReadyToRun, and `win-x64`; users do not need to install the .NET desktop runtime separately.
+
+Direct packages were updated together so the framework, embedded browser, UI components, HTTP clients, audio code, database provider, and build tooling use mutually compatible releases. The main updates are Blazor WebView 10.0.80, WebView2 SDK 1.0.4078.44, MudBlazor 9.7.0, Refit 13.1.0, NAudio 2.3.0, System.Data.SQLite 2.0.3, Microsoft localization 10.0.10, and Humanizer.Core 3.0.10. Using `Humanizer.Core` instead of the full Humanizer meta-package avoids carrying unused language satellite packages.
+
+`WindowsAPICodePack-Shell` was removed. It targeted the old .NET Framework and introduced compatibility and `WindowsBase` assembly warnings. The one feature that used it—the custom EFT log-folder picker—now uses the folder dialog built into modern WinForms and saves the same setting as before.
+
+MudBlazor changed several public APIs between versions 6 and 9. The main layout now includes the required popover provider, explicitly uses the dark palette, and uses the current palette property names. Dialog components receive `IMudDialogInstance`, and callers use the asynchronous dialog and message-box APIs. Snackbar click handling and renamed component parameters were updated without changing what the controls do.
+
+Refit 13 wraps failures that occur before an HTTP response in `ApiRequestException`. TarkovTracker's TLS fallback now handles that type and still walks its inner exceptions to recognize a TLS negotiation failure. Token passing, user-agent identification, current endpoint selection, and the Windows-compatible fallback endpoint remain unchanged.
+
+WebView2 runtime detection no longer guesses from registry keys. `Splash` asks the WebView2 SDK for the installed Evergreen version and catches its specific not-installed exception. If the runtime is missing, the existing Microsoft bootstrapper flow remains, but the obsolete `WebClient` download was replaced with `HttpClient` and a temporary installer file. The app continues to use the shared Evergreen runtime rather than bundling a fixed browser.
+
+The SQLite file location, connection string, table definitions, migrations, and queries were not changed. Updating the provider therefore does not recreate or convert a user's statistics database. The `SourceGear.sqlite3` native runtime package is included explicitly because the 2.x provider loads `e_sqlite3`; published builds now carry the required Windows SQLite binary.
+
 ## How the minimap works
 
 At a high level, the minimap uses information EFT already writes to disk:
@@ -366,6 +382,16 @@ datasets for either `regular` PvP or `pve`. Items, maps, and tasks also load tra
 
 `TarkovDev.UpdateApiData` waits on `updateLock`, loads one complete snapshot, builds item and map indexes, and then publishes all new lists. Consumers therefore do not see a half-updated mixture of old maps and new tasks.
 
+### Tarkov.dev request identification
+
+All application-owned Tarkov.dev connections now use the same descriptive User-Agent:
+
+`TarkovMonitor/<version> (+https://github.com/the-hideout/TarkovMonitor)`
+
+[TarkovMonitorClientIdentity.cs](TarkovMonitor/TarkovMonitorClientIdentity.cs) builds this value from the running assembly version and applies it consistently. Static JSON downloads, manager submissions, player-profile requests, map asset downloads, and the Tarkov.dev WebSocket connection all identify the project. The static JSON loader also applies the header to injected clients, so future callers and tests cannot accidentally omit it.
+
+This changes only request identification. It does not add requests, change refresh timing, bypass the existing ETag cache, or restore the removed GraphQL data path. Browser-originated map tile requests retain the WebView's browser User-Agent, and TarkovTracker continues to use its independent API identity.
+
 ### Streaming and narrow models
 
 HTTP requests use automatic gzip, deflate, or Brotli decompression and `HttpCompletionOption.ResponseHeadersRead`. Processing can begin from the response stream without first copying the entire response body into another large byte array.
@@ -439,17 +465,21 @@ The solution now includes focused tests for the new behavior:
 - [LogMonitorTests.cs](TarkovMonitor.Tests/LogMonitorTests.cs): log record-boundary detection.
 - [MessageLogTests.cs](TarkovMonitor.Tests/MessageLogTests.cs): keyed message replacement and bounded behavior.
 - [TarkovJsonDataLoaderTests.cs](TarkovMonitor.Tests/TarkovJsonDataLoaderTests.cs): static JSON normalization, ETag reuse, cached outage fallback, English fallback, and separate PvP/PvE caches.
+- [TarkovMonitorClientIdentityTests.cs](TarkovMonitor.Tests/TarkovMonitorClientIdentityTests.cs): exact project identification and replacement of incomplete legacy User-Agent values.
 - [MapOverlayHotkeyTests.cs](TarkovMonitor.Tests/MapOverlayHotkeyTests.cs): shortcut parsing, normalization, validation, duplicate rejection, and defaults.
 - [MapOverlayViewportTests.cs](TarkovMonitor.Tests/MapOverlayViewportTests.cs): zoom centering, edge clamping, full-map mode, and no-position fallback.
 - [QuestWaypointIndexTests.cs](TarkovMonitor.Tests/QuestWaypointIndexTests.cs): map indexing, active-task filtering, and duplicate-zone removal.
+- [SocketClientTests.cs](TarkovMonitor.Tests/SocketClientTests.cs): allocation-light ping recognition and rejection of unrelated messages.
 
 Current validation:
 
-- `dotnet build TarkovMonitor.sln --no-restore` succeeds.
-- All 45 tests pass.
+- .NET 10 Debug and Release solution builds succeed.
+- Framework-dependent and self-contained single-file publish layouts are checked.
+- NuGet vulnerability, deprecation, and outdated-package audits are checked.
+- The automated test suite was deliberately not rerun during the framework upgrade.
 - `git diff --check` reports no whitespace errors in the implementation.
 
-Existing compiler warnings primarily concern the .NET 6 support lifecycle, legacy Windows API Code Pack compatibility, nullable annotations, and older asynchronous call patterns. They are separate from the minimap and resource changes described here.
+Existing compiler warnings primarily concern nullable annotations and older asynchronous call patterns. The .NET 6 lifecycle warning, legacy Windows API Code Pack warnings, and MudBlazor migration errors were removed by the framework upgrade.
 
 ## User-visible result
 
@@ -487,3 +517,19 @@ Quest pins are shown only when the setting is enabled, TarkovTracker has valid d
 Marker refreshes remain event-driven. TarkovTracker progress retrieval, local task-state changes, static-data refreshes, marker setting changes, and floor changes can rebuild the marker list. Ordinary player-position updates only move the player and viewport unless the selected floor changes.
 
 The guiding principle was to remove redundant work and unnecessary retention rather than slowing the application down or taking features away.
+
+### Second-stage in-raid resource pass
+
+The active raid log path now watches only the current log folder and the application and notification files TarkovMonitor actually consumes. A separate, non-recursive watcher notices new `log_*` session folders. This prevents unrelated EFT output logs and old session folders from creating filesystem notifications. Log records are framed by advancing through the buffer and compacting it once per read instead of shifting the remaining text after every record. Timestamp parsing is deferred until an event needs its timestamp, and lines that cannot contain a supported application or notification event leave the parser early.
+
+Manual historical scans stream folder enumeration, support cancellation through folder and file parsing, and use a hash set to remove duplicate breakpoints. Closing the force-read dialog therefore stops expensive history work promptly instead of continuing in the background.
+
+Automatic screenshots no longer wake once per second when the feature is disabled or EFT has no usable screenshot binding. Settings and control-binding events restart the one-shot timer immediately when all prerequisites become valid. The screenshot key alias table is shared rather than allocated for every control-settings update.
+
+The main WebView is suspended whenever the window is minimized, including ordinary taskbar minimization. Restoring the window resumes it. Raid and scav timers now schedule only their next real deadline; the Timers page owns its one-second display refresh while that page exists. This preserves live timer text and alerts without keeping the application-wide timer and every subscriber active once per second.
+
+For normal minimap position updates, [MapOverlay.razor](TarkovMonitor/Blazor/MapOverlay.razor) directly updates the existing browser elements when the map and selected floor have not changed. It avoids a full Blazor component render, combines player and viewport updates into one JavaScript call, and caches rotation trigonometry and projected map bounds until the map changes. Layer and marker refreshes remain event-driven.
+
+WebSocket payloads are serialized directly to UTF-8. Incoming ping messages are recognized with a forward-only UTF-8 reader instead of constructing a JSON object tree. Static tarkov.dev data publishes lookup dictionaries for items, tasks, map IDs, and normalized map names, and an already-published snapshot no longer rebuilds indexes or raises another map refresh event. Keyed status messages also avoid rescanning their bounded-history weight when only content of the same length changes.
+
+These changes keep the same event recognition, screenshot cadence, alert deadlines, minimap information, position responsiveness, and bounded history limits. They reduce work performed per log record, screenshot, position update, socket ping, minimized second, and repeated cached-data load.

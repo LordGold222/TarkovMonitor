@@ -1,6 +1,6 @@
 ﻿@inject NavigationManager NavigationManager
 
-<Error>
+<ErrorBoundary>
 	<Router AppAssembly="@typeof(MainUI).Assembly">
 		<Found Context="routeData">
 			<RouteView RouteData="@routeData" DefaultLayout="@typeof(MainLayout)"/>
@@ -13,7 +13,7 @@
 			</LayoutView>
 		</NotFound>
 	</Router>
-</Error>
+</ErrorBoundary>
 
 @code {
 

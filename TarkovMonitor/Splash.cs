@@ -1,7 +1,7 @@
 ﻿using Microsoft.Win32;
 using System.Diagnostics;
 using System.Drawing.Imaging;
-using System.Net;
+using Microsoft.Web.WebView2.Core;
 using TarkovMonitor;
 
 // https://stackoverflow.com/a/61332356
@@ -10,16 +10,9 @@ class Splash : Form
     private float _opacity = 1.0f;
     public Bitmap? BackgroundBitmap;
 
-    private readonly string[] _webview2RegKeys = new[]
-    {
-        @"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
-        @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
-        @"HKEY_CURRENT_USER\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
-    };
-
     private System.Timers.Timer splashTimer = new System.Timers.Timer();
 
-    public new float Opacity
+    private float LayeredOpacity
     {
         get
         {
@@ -56,8 +49,7 @@ class Splash : Form
 		Directory.SetCurrentDirectory(AppDomain.CurrentDomain.BaseDirectory);
 
         // Install webview2 runtime if it is not already
-        var existing = _webview2RegKeys.Any(key => Registry.GetValue(key, "pv", null) != null);
-        if (!existing) InstallWebview2Runtime();
+        if (!IsWebView2RuntimeAvailable()) InstallWebview2Runtime();
 
 		splashTimer = new System.Timers.Timer(splashTime);
 		splashTimer.AutoReset = false;
@@ -71,35 +63,63 @@ class Splash : Form
 		splashTimer.Start();
 	}
 
-    private void InstallWebview2Runtime()
+    private static bool IsWebView2RuntimeAvailable()
     {
-        using var client = new WebClient();
-        client.DownloadFile("https://go.microsoft.com/fwlink/p/?LinkId=2124703", "MicrosoftEdgeWebview2Setup.exe");
-
-        var startInfo = new ProcessStartInfo();
-        startInfo.CreateNoWindow = false;
-        startInfo.UseShellExecute = false;
-        startInfo.FileName = "MicrosoftEdgeWebview2Setup.exe";
-        startInfo.WindowStyle = ProcessWindowStyle.Hidden;
-        startInfo.Arguments = "/install";
-
         try
         {
-            // Start the process with the info we specified.
-            // Call WaitForExit and then the using statement will close.
-            using var exeProcess = Process.Start(startInfo);
-            exeProcess?.WaitForExit();
+            return !string.IsNullOrWhiteSpace(
+                CoreWebView2Environment.GetAvailableBrowserVersionString());
         }
-        catch (Exception)
+        catch (WebView2RuntimeNotFoundException)
         {
-            Debug.WriteLine("Could not install WebView");
+            return false;
         }
+    }
 
+    private static void InstallWebview2Runtime()
+    {
+        var installerPath = Path.Combine(
+            Path.GetTempPath(),
+            "TarkovMonitor-MicrosoftEdgeWebview2Setup.exe");
         try
         {
-            File.Delete("MicrosoftEdgeWebview2Setup.exe");
+            using var client = new HttpClient();
+            using var response = client.GetAsync(
+                "https://go.microsoft.com/fwlink/p/?LinkId=2124703",
+                HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult();
+            response.EnsureSuccessStatusCode();
+
+            using (var source = response.Content.ReadAsStream())
+            using (var destination = File.Create(installerPath))
+            {
+                source.CopyTo(destination);
+            }
+
+            var startInfo = new ProcessStartInfo
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                FileName = installerPath,
+                WindowStyle = ProcessWindowStyle.Hidden,
+                Arguments = "/install",
+            };
+            using var installer = Process.Start(startInfo);
+            installer?.WaitForExit();
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Could not install WebView2: {ex.Message}");
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(installerPath);
+            }
+            catch
+            {
+            }
+        }
     }
 
     // Sets the current bitmap
@@ -130,7 +150,7 @@ class Splash : Form
             blend.BlendOp = SplashAPIHelp.AC_SRC_OVER;
             // Only works with a 32bpp bitmap      
             blend.BlendFlags = 0; // Always 0   
-            blend.SourceConstantAlpha = (byte)(Opacity * 255); // Set to 255 for per-pixel alpha values
+            blend.SourceConstantAlpha = (byte)(LayeredOpacity * 255); // Set to 255 for per-pixel alpha values
             blend.AlphaFormat = SplashAPIHelp.AC_SRC_ALPHA;
             // Only works when the bitmap contains an alpha channel      
             // Update the window      

@@ -19,7 +19,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # pin@v6.0.0
         with:
-          dotnet-version: "6.x" # Change this to the desired .NET version
+          dotnet-version: "10.0.302"
 
       - name: Restore dependencies
         run: dotnet restore
@@ -28,10 +28,7 @@ jobs:
         shell: pwsh
         run: |
           dotnet publish TarkovMonitor/TarkovMonitor.csproj `
-            -c Release `
-            --self-contained `
-            --runtime win-x64 `
-            -p:PublishSingleFile=true `
+            -p:PublishProfile=ReleaseSelfContained `
             --output "$Env:GITHUB_WORKSPACE\publish"
 
       - name: Verify published application
