@@ -29,8 +29,7 @@ internal sealed class MapAssetCache : IDisposable
             "TarkovMonitor",
             "MapCache");
         Directory.CreateDirectory(CachePath);
-        httpClient.DefaultRequestHeaders.UserAgent.ParseAdd(
-            $"TarkovMonitor/{System.Reflection.Assembly.GetExecutingAssembly().GetName().Version}");
+        TarkovMonitorClientIdentity.Apply(httpClient);
     }
 
     public string CachePath { get; }

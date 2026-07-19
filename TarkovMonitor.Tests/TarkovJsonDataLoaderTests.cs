@@ -42,6 +42,9 @@ public sealed class TarkovJsonDataLoaderTests
         Assert.Equal("ScavCooldownTimer",
             snapshot.Stations.Single().levels.Single().bonuses.Single().type);
         Assert.DoesNotContain(handler.Paths, path => path.Contains("graphql", StringComparison.OrdinalIgnoreCase));
+        Assert.All(
+            handler.Requests,
+            request => Assert.Equal(TarkovMonitorClientIdentity.UserAgent, request.UserAgent));
         Assert.True(File.Exists(System.IO.Path.Combine(cache.Path, "regular_en.json")));
     }
 
@@ -165,7 +168,10 @@ public sealed class TarkovJsonDataLoaderTests
             var path = request.RequestUri!.AbsolutePath.Trim('/');
             var hasValidator = request.Headers.IfNoneMatch.Count > 0;
             Paths.Add(path);
-            Requests.Add(new RequestRecord(path, hasValidator));
+            Requests.Add(new RequestRecord(
+                path,
+                hasValidator,
+                request.Headers.UserAgent.ToString()));
 
             if (MissingLanguage is not null &&
                 path.EndsWith($"_{MissingLanguage}", StringComparison.OrdinalIgnoreCase))
@@ -190,7 +196,7 @@ public sealed class TarkovJsonDataLoaderTests
         }
     }
 
-    private sealed record RequestRecord(string Path, bool HasValidator);
+    private sealed record RequestRecord(string Path, bool HasValidator, string UserAgent);
 
     private sealed class FailingHandler : HttpMessageHandler
     {

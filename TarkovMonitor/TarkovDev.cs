@@ -6,20 +6,7 @@ namespace TarkovMonitor
 {
     public class TarkovDev
     {
-        private static readonly HttpClient dataClient = new(new HttpClientHandler
-        {
-            AutomaticDecompression =
-                DecompressionMethods.GZip |
-                DecompressionMethods.Deflate |
-                DecompressionMethods.Brotli,
-        })
-        {
-            BaseAddress = new Uri("https://json.tarkov.dev/"),
-            Timeout = TimeSpan.FromSeconds(60),
-            DefaultRequestHeaders = {
-                { "User-Agent", $"{System.Reflection.Assembly.GetExecutingAssembly().GetName().Name}/{System.Reflection.Assembly.GetExecutingAssembly().GetName().Version}" },
-            }
-        };
+        private static readonly HttpClient dataClient = CreateDataClient();
         private static readonly TarkovJsonDataLoader dataLoader = new(
             dataClient,
             Path.Combine(
@@ -28,20 +15,35 @@ namespace TarkovMonitor
                 "DataCache",
                 "v1"));
 
-        private static readonly HttpClient managerClient = new HttpClient {
-            BaseAddress = new Uri("https://manager.tarkov.dev/api"),
-            DefaultRequestHeaders = { 
-                { "User-Agent", $"{System.Reflection.Assembly.GetExecutingAssembly().GetName().Name}/{System.Reflection.Assembly.GetExecutingAssembly().GetName().Version}" },
-            }
-        };
+        private static readonly HttpClient managerClient =
+            CreateClient("https://manager.tarkov.dev/api");
 
-        private static readonly HttpClient playersClient = new HttpClient
+        private static readonly HttpClient playersClient =
+            CreateClient("https://players.tarkov.dev");
+
+        private static HttpClient CreateDataClient()
         {
-            BaseAddress = new Uri("https://players.tarkov.dev"),
-            DefaultRequestHeaders = {
-                { "User-Agent", $"{System.Reflection.Assembly.GetExecutingAssembly().GetName().Name}/{System.Reflection.Assembly.GetExecutingAssembly().GetName().Version}" },
-            }
-        };
+            var client = new HttpClient(new HttpClientHandler
+            {
+                AutomaticDecompression =
+                    DecompressionMethods.GZip |
+                    DecompressionMethods.Deflate |
+                    DecompressionMethods.Brotli,
+            })
+            {
+                BaseAddress = new Uri("https://json.tarkov.dev/"),
+                Timeout = TimeSpan.FromSeconds(60),
+            };
+            TarkovMonitorClientIdentity.Apply(client);
+            return client;
+        }
+
+        private static HttpClient CreateClient(string baseAddress)
+        {
+            var client = new HttpClient { BaseAddress = new Uri(baseAddress) };
+            TarkovMonitorClientIdentity.Apply(client);
+            return client;
+        }
 
         internal interface ITarkovDevAPI
         {

@@ -23,6 +23,7 @@ internal sealed class TarkovJsonDataLoader
 
     public TarkovJsonDataLoader(HttpClient client, string cacheRoot)
     {
+        TarkovMonitorClientIdentity.Apply(client);
         this.client = client;
         this.cacheRoot = cacheRoot;
     }
