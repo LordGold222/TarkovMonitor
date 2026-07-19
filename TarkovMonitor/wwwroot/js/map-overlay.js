@@ -1,5 +1,8 @@
 (function () {
     let definition = null;
+    let bounds = null;
+    let rotationSin = 0;
+    let rotationCos = 1;
     let inverseZoom = 1;
     const surface = () => document.getElementById("map-overlay-surface");
     const marker = () => document.getElementById("map-overlay-marker");
@@ -8,10 +11,9 @@
         if (!degrees) {
             return { x, z };
         }
-        const radians = degrees * Math.PI / 180;
         return {
-            x: x * Math.cos(radians) - z * Math.sin(radians),
-            z: x * Math.sin(radians) + z * Math.cos(radians)
+            x: x * rotationCos - z * rotationSin,
+            z: x * rotationSin + z * rotationCos
         };
     }
 
@@ -24,6 +26,7 @@
     }
 
     function projectedBounds() {
+        if (bounds) return bounds;
         const first = definition.bounds[0];
         const second = definition.bounds[1];
         const points = [
@@ -32,17 +35,22 @@
             project(second[0], first[1]),
             project(second[0], second[1])
         ];
-        return {
+        bounds = {
             minX: Math.min(...points.map(point => point.x)),
             maxX: Math.max(...points.map(point => point.x)),
             minY: Math.min(...points.map(point => point.y)),
             maxY: Math.max(...points.map(point => point.y))
         };
+        return bounds;
     }
 
     window.mapOverlay = {
         setMap: async function (mapDefinition, assetUrl) {
             definition = mapDefinition;
+            bounds = null;
+            const radians = (definition.coordinateRotation || 0) * Math.PI / 180;
+            rotationSin = Math.sin(radians);
+            rotationCos = Math.cos(radians);
             const host = surface();
             host.replaceChildren();
             host.dataset.tileTemplate = "";
@@ -159,6 +167,11 @@
             element.style.transform = `translate(-50%, -50%) rotate(${rotation}deg) scale(${inverseZoom})`;
         },
 
+        updateView: function (position, scale, left, top) {
+            this.updatePosition(position);
+            this.setViewport(scale, left, top);
+        },
+
         setViewport: function (scale, left, top) {
             const world = document.getElementById("map-overlay-world");
             if (!world) return;
@@ -176,6 +189,7 @@
 
         clear: function () {
             definition = null;
+            bounds = null;
             surface()?.replaceChildren();
             document.getElementById("map-overlay-markers")?.replaceChildren();
             this.hideMarker();

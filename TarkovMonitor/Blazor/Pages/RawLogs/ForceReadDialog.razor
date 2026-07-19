@@ -86,7 +86,8 @@
         try
         {
             var result = await Task.Run(
-                () => customWatcher.GetLogBreakpoints(GameWatcher.CurrentProfile.Id), cancellation);
+                () => customWatcher.GetLogBreakpoints(GameWatcher.CurrentProfile.Id, cancellation),
+                cancellation);
             if (cancellation.IsCancellationRequested) return;
             breakpoints = result;
             await InvokeAsync(StateHasChanged);
@@ -131,7 +132,7 @@
                     // don't update task status if started
                     continue;
                 }
-                var task = TarkovDev.Tasks.Find((t) => t.id == kvp.Key);
+                var task = TarkovDev.FindTask(kvp.Key);
                 if (task == null)
                 {
                     // probably a daily

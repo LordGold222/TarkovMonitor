@@ -864,11 +864,18 @@ namespace TarkovMonitor
         {
             try
             {
-                if (this.WindowState == FormWindowState.Minimized && Properties.Settings.Default.minimizeToTray)
+                if (WindowState == FormWindowState.Minimized)
                 {
-                    Hide();
-                    notifyIconTarkovMonitor.Visible = true;
+                    if (Properties.Settings.Default.minimizeToTray)
+                    {
+                        Hide();
+                        notifyIconTarkovMonitor.Visible = true;
+                    }
                     _ = SuspendMainWebViewAsync();
+                }
+                else
+                {
+                    ResumeMainWebView();
                 }
             }
             catch (Exception ex)
@@ -897,7 +904,8 @@ namespace TarkovMonitor
             try
             {
                 var core = blazorWebView1.WebView.CoreWebView2;
-                if (core is null || mainWebViewSuspended || Visible) return;
+                if (core is null || mainWebViewSuspended ||
+                    (Visible && WindowState != FormWindowState.Minimized)) return;
                 mainWebViewSuspended = await core.TrySuspendAsync();
             }
             catch

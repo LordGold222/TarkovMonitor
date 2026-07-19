@@ -92,8 +92,7 @@
         {
             await LoadMapAsync();
         }
-        await UpdateMarkerAsync();
-        await UpdateViewportAsync();
+        await UpdateViewAsync();
     }
 
     private void ViewState_Changed(object? sender, EventArgs e) =>
@@ -103,8 +102,13 @@
     {
         _ = InvokeAsync(async () =>
         {
+            var previousMap = _definition?.Key;
+            var previousLayer = LayerKey();
             ReadState();
-            await InvokeAsync(StateHasChanged);
+            if (_ready && previousMap == _definition?.Key && previousLayer == LayerKey())
+                await UpdateViewAsync();
+            else
+                StateHasChanged();
         });
     }
 
@@ -160,17 +164,14 @@
         StateHasChanged();
     }
 
-    private async Task UpdateMarkerAsync()
+    private async Task UpdateViewAsync()
     {
         if (!_ready || _definition is null || _snapshot is null || !_definition.PositionCalibrated)
         {
             await JS.InvokeVoidAsync("mapOverlay.hideMarker");
             return;
         }
-        await JS.InvokeVoidAsync("mapOverlay.updatePosition", _snapshot);
-        var layerKey = _layer is null
-            ? _definition.BaseSvgLayer
-            : $"{_layer.Name}:{_layer.SvgLayer}:{_layer.TileTemplate}";
+        var layerKey = LayerKey();
         if (_renderedLayer != layerKey)
         {
             await JS.InvokeVoidAsync("mapOverlay.setLayer", _definition.BaseSvgLayer, _layer);
@@ -178,24 +179,17 @@
             _markerRevision++;
         }
         if (_renderedMarkerRevision != _markerRevision) await UpdateMarkersAsync();
+        var normalized = TarkovMonitor.MapOverlayProjection.Normalize(
+            _definition, _snapshot.X, _snapshot.Z);
+        var viewport = TarkovMonitor.MapOverlayViewport.Calculate(
+            ViewState.Zoom, normalized.Left, normalized.Top);
+        await JS.InvokeVoidAsync(
+            "mapOverlay.updateView", _snapshot, viewport.Scale, viewport.Left, viewport.Top);
     }
 
-    private async Task UpdateViewportAsync()
-    {
-        double? left = null;
-        double? top = null;
-        if (_definition is not null && _snapshot is not null && _definition.PositionCalibrated)
-        {
-            var normalized = TarkovMonitor.MapOverlayProjection.Normalize(
-                _definition,
-                _snapshot.X,
-                _snapshot.Z);
-            left = normalized.Left;
-            top = normalized.Top;
-        }
-        var viewport = TarkovMonitor.MapOverlayViewport.Calculate(ViewState.Zoom, left, top);
-        await JS.InvokeVoidAsync("mapOverlay.setViewport", viewport.Scale, viewport.Left, viewport.Top);
-    }
+    private string? LayerKey() => _definition is null ? null : _layer is null
+        ? _definition.BaseSvgLayer
+        : $"{_layer.Name}:{_layer.SvgLayer}:{_layer.TileTemplate}";
 
     private async Task UpdateMarkersAsync()
     {

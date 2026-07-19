@@ -1,5 +1,5 @@
 ﻿using System.Net.WebSockets;
-using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace TarkovMonitor
@@ -44,7 +44,7 @@ namespace TarkovMonitor
 
         private static async Task SendSocketMessage(JsonNode payload)
         {
-            byte[] byteBuffer = Encoding.UTF8.GetBytes(payload.ToJsonString());
+            byte[] byteBuffer = JsonSerializer.SerializeToUtf8Bytes(payload);
             await sendLock.WaitAsync();
             try
             {
@@ -115,7 +115,7 @@ namespace TarkovMonitor
                         break;
                     }
 
-                    var message = JsonNode.Parse(messageBuffer.GetBuffer().AsSpan(0, (int)messageBuffer.Length));
+                    var isPing = IsPing(messageBuffer.GetBuffer().AsSpan(0, (int)messageBuffer.Length));
                     if (messageBuffer.Capacity > 64 * 1024)
                     {
                         messageBuffer.Dispose();
@@ -125,7 +125,7 @@ namespace TarkovMonitor
                     {
                         messageBuffer.SetLength(0);
                     }
-                    if (message?["type"]?.ToString() == "ping")
+                    if (isPing)
                         await SendSocketMessage(new JsonObject { ["type"] = "pong" });
                 }
             }
@@ -133,6 +133,19 @@ namespace TarkovMonitor
             {
                 messageBuffer.Dispose();
             }
+        }
+
+        internal static bool IsPing(ReadOnlySpan<byte> message)
+        {
+            var reader = new Utf8JsonReader(message);
+            while (reader.Read())
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName ||
+                    !reader.ValueTextEquals("type") || !reader.Read())
+                    continue;
+                return reader.TokenType == JsonTokenType.String && reader.ValueTextEquals("ping");
+            }
+            return false;
         }
 
         public static async Task VerifyClient()

@@ -14,7 +14,8 @@ namespace TarkovMonitor
         private const string GameStoppingMarker = "EFT.NetworkGame`1:GameStopping()";
         private string outputLogTail = "";
         private readonly System.Timers.Timer processTimer;
-        private readonly FileSystemWatcher logFileCreateWatcher;
+        private readonly FileSystemWatcher logRootWatcher;
+        private readonly FileSystemWatcher activeLogWatcher;
         private readonly FileSystemWatcher screenshotWatcher;
         private string _logsPath = "";
         public static Profile CurrentProfile { get; set; } = new();
@@ -45,9 +46,11 @@ namespace TarkovMonitor
             set
             {
                 _logsPath = value;
-                if (logFileCreateWatcher.EnableRaisingEvents)
+                if (logRootWatcher.EnableRaisingEvents)
                 {
-                    logFileCreateWatcher.Path = LogsPath;
+                    logRootWatcher.EnableRaisingEvents = false;
+                    logRootWatcher.Path = LogsPath;
+                    logRootWatcher.EnableRaisingEvents = true;
                     WatchLogsFolder(GetLatestLogFolder());
                 }
 
@@ -201,11 +204,21 @@ namespace TarkovMonitor
 		{
 			Monitors = new();
 			raidInfo = new RaidInfo();
-            logFileCreateWatcher = new FileSystemWatcher
-			{
-				Filter = "*.log",
-				IncludeSubdirectories = true,
-			};
+            logRootWatcher = new FileSystemWatcher
+            {
+                Filter = "log_*",
+                IncludeSubdirectories = false,
+                NotifyFilter = NotifyFilters.DirectoryName,
+            };
+            activeLogWatcher = new FileSystemWatcher
+            {
+                IncludeSubdirectories = false,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size,
+            };
+            activeLogWatcher.Filters.Add("*application.log");
+            activeLogWatcher.Filters.Add("*application_000.log");
+            activeLogWatcher.Filters.Add("*notifications.log");
+            activeLogWatcher.Filters.Add("*notifications_000.log");
 			processTimer = new System.Timers.Timer(TimeSpan.FromSeconds(30).TotalMilliseconds)
 			{
 				AutoReset = true,
@@ -331,10 +344,13 @@ namespace TarkovMonitor
         {
 			try
 			{
-                logFileCreateWatcher.Path = LogsPath;
-                logFileCreateWatcher.Created += LogFileCreateWatcher_Created;
-                logFileCreateWatcher.Changed += LogFileCreateWatcher_Changed;
-				logFileCreateWatcher.EnableRaisingEvents = true;
+                logRootWatcher.Path = LogsPath;
+                logRootWatcher.Created += LogRootWatcher_FolderCreated;
+                logRootWatcher.Renamed += LogRootWatcher_FolderRenamed;
+                logRootWatcher.EnableRaisingEvents = true;
+                activeLogWatcher.Created += LogFileCreateWatcher_Created;
+                activeLogWatcher.Renamed += LogFileCreateWatcher_Created;
+                activeLogWatcher.Changed += LogFileCreateWatcher_Changed;
 				processTimer.Elapsed += ProcessTimer_Elapsed;
 				UpdateProcess();
 				SetupScreenshotWatcher();
@@ -366,6 +382,17 @@ namespace TarkovMonitor
                 StartNewMonitor(e.FullPath);
             }
         }
+
+        private void LogRootWatcher_FolderCreated(object sender, FileSystemEventArgs e)
+        {
+            if (Directory.Exists(e.FullPath))
+            {
+                WatchLogsFolder(e.FullPath);
+            }
+        }
+
+        private void LogRootWatcher_FolderRenamed(object sender, RenamedEventArgs e) =>
+            LogRootWatcher_FolderCreated(sender, e);
 
         private void LogFileCreateWatcher_Changed(object sender, FileSystemEventArgs e)
         {
@@ -413,8 +440,19 @@ namespace TarkovMonitor
 
                 foreach (Match logMessage in logMessages)
                 {
-                    var eventDate = new DateTime();
-                    DateTime.TryParseExact(logMessage.Groups["date"].Value + " " + logMessage.Groups["time"].Value.Split(" ")[0], "yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out eventDate);
+                    DateTime? eventDate = null;
+                    DateTime GetEventDate()
+                    {
+                        if (eventDate.HasValue) return eventDate.Value;
+                        DateTime.TryParseExact(
+                            logMessage.Groups["date"].Value + " " + logMessage.Groups["time"].Value,
+                            "yyyy-MM-dd HH:mm:ss.fff",
+                            CultureInfo.InvariantCulture,
+                            DateTimeStyles.AssumeLocal,
+                            out var parsed);
+                        eventDate = parsed;
+                        return parsed;
+                    }
                     var eventLine = logMessage.Groups["message"].Value;
                     //System.Diagnostics.Debug.WriteLine(eventLine);
                     if (eventLine.Contains("Session mode: "))
@@ -444,7 +482,7 @@ namespace TarkovMonitor
                         {
                             if (raidInfo.StartedTime != null && raidInfo.EndedTime == null)
                             {
-                                raidInfo.EndedTime = eventDate;
+                                raidInfo.EndedTime = GetEventDate();
                                 RaidEnded?.Invoke(this, new(raidInfo, CurrentProfile));
                                 TrimCompletedRaids();
                             }
@@ -483,6 +521,11 @@ namespace TarkovMonitor
                         if (jsonNode != null || !logMessage.Groups["json"].Success) return jsonNode;
                         jsonNode = JsonNode.Parse(logMessage.Groups["json"].Value);
                         return jsonNode;
+                    }
+                    if (!eventLine.Contains("application|", StringComparison.Ordinal) &&
+                        !eventLine.Contains("Got notification |", StringComparison.Ordinal))
+                    {
+                        continue;
                     }
                     if (eventLine.Contains("Got notification | GroupMatchInviteAccept"))
                     {
@@ -583,7 +626,7 @@ namespace TarkovMonitor
                         // For PMCs, it corresponds with the start of the countdown timer.
                         if (!raidInfo.Reconnected)
                         {
-                            raidInfo.StartingTime = eventDate;
+                            raidInfo.StartingTime = GetEventDate();
                         }
                         RaidStarting?.Invoke(this, new(raidInfo, CurrentProfile));
                     }
@@ -592,7 +635,7 @@ namespace TarkovMonitor
                         // Raid begins, either at the end of the countdown for PMC, or immediately as a scav
                         if (!raidInfo.Reconnected)
                         {
-                            raidInfo.StartedTime = eventDate;
+                            raidInfo.StartedTime = GetEventDate();
                         }
                         RaidStarted?.Invoke(this, new(raidInfo, CurrentProfile));
                         //raidInfo = new();
@@ -682,7 +725,7 @@ namespace TarkovMonitor
             UpdateProcess();
         }
 
-        public Dictionary<DateTime, string> GetLogFolders()
+        public Dictionary<DateTime, string> GetLogFolders(CancellationToken cancellationToken = default)
         {
 			Dictionary<DateTime, string> folderDictionary = new();
             if (LogsPath == "")
@@ -691,12 +734,21 @@ namespace TarkovMonitor
 			}
 
 			// Find all of the log folders in the Logs directory
-			var logFolders = Directory.GetDirectories(LogsPath);
             // For each log folder, get the timestamp from the folder name
-            foreach (string folderName in logFolders)
+            foreach (string folderName in Directory.EnumerateDirectories(LogsPath))
             {
-                var dateTimeString = new Regex(@"log_(?<timestamp>\d+\.\d+\.\d+_\d+-\d+-\d+)").Match(folderName).Groups["timestamp"].Value;
-                DateTime folderDate = DateTime.ParseExact(dateTimeString, "yyyy.MM.dd_H-mm-ss", System.Globalization.CultureInfo.InvariantCulture);
+                cancellationToken.ThrowIfCancellationRequested();
+                var match = LogFolderPattern.Match(folderName);
+                if (!match.Success ||
+                    !DateTime.TryParseExact(
+                        match.Groups["timestamp"].Value,
+                        "yyyy.MM.dd_H-mm-ss",
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.None,
+                        out var folderDate))
+                {
+                    continue;
+                }
                 folderDictionary.Add(folderDate, folderName);
             }
             // Return the dictionary sorted by the timestamp
@@ -803,7 +855,9 @@ namespace TarkovMonitor
             if (record != null) yield return record.ToString();
         }
 
-        public List<LogDetails> GetLogDetails(string folderPath)
+        public List<LogDetails> GetLogDetails(
+            string folderPath,
+            CancellationToken cancellationToken = default)
         {
             List<LogDetails> logDetails = new();
             if (!Directory.Exists(folderPath))
@@ -830,6 +884,7 @@ namespace TarkovMonitor
             string? line;
             while ((line = textReader.ReadLine()) != null)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var profileMatch = ProfileDetailsPattern.Match(line);
                 if (profileMatch.Success) matches.Add(profileMatch);
                 var profileTypeMatch = ProfileTypeDetailsPattern.Match(line);
@@ -861,24 +916,27 @@ namespace TarkovMonitor
             return logDetails;
         }
 
-        public List<LogDetails> GetLogBreakpoints(string profileId)
+        public List<LogDetails> GetLogBreakpoints(
+            string profileId,
+            CancellationToken cancellationToken = default)
         {
             List<LogDetails> breakpoints = new();
+            var seen = new HashSet<(Version Version, string ProfileId)>();
             if (profileId == "")
             {
                 return breakpoints;
             }
-            foreach (var kvp in GetLogFolders().OrderBy(key => key.Key))
+            foreach (var kvp in GetLogFolders(cancellationToken).OrderBy(key => key.Key))
             {
-                List<LogDetails> folderBreakpoints = GetLogDetails(kvp.Value);
+                cancellationToken.ThrowIfCancellationRequested();
+                List<LogDetails> folderBreakpoints = GetLogDetails(kvp.Value, cancellationToken);
                 foreach(var breakpoint in folderBreakpoints)
                 {
                     if (breakpoint.Profile.Id != profileId)
                     {
                         continue;
                     }
-                    var matchingBreakpoint = breakpoints.Where((bp) => bp.Version == breakpoint.Version && bp.Profile.Id == breakpoint.Profile.Id).FirstOrDefault();
-                    if (matchingBreakpoint == null)
+                    if (seen.Add((breakpoint.Version, breakpoint.Profile.Id)))
                     {
                         breakpoints.Add(breakpoint);
                     }
@@ -974,6 +1032,8 @@ namespace TarkovMonitor
 
         private void WatchLogsFolder(string folderPath)
         {
+            activeLogWatcher.EnableRaisingEvents = false;
+            activeLogWatcher.Path = folderPath;
             var files = System.IO.Directory.GetFiles(folderPath);
             List<string> monitoringLogs = new() { "notifications.log", "application.log", "output.log", "notifications_000.log", "application_000.log", "output_000.log" };
             var startupMonitors = new Dictionary<GameLogType, LogMonitor>();
@@ -995,6 +1055,7 @@ namespace TarkovMonitor
                     break;
                 }
             }
+            activeLogWatcher.EnableRaisingEvents = true;
 
             if (InitialLogsRead)
             {
@@ -1089,10 +1150,15 @@ namespace TarkovMonitor
             processTimer.Stop();
             processTimer.Elapsed -= ProcessTimer_Elapsed;
             processTimer.Dispose();
-            logFileCreateWatcher.EnableRaisingEvents = false;
-            logFileCreateWatcher.Created -= LogFileCreateWatcher_Created;
-            logFileCreateWatcher.Changed -= LogFileCreateWatcher_Changed;
-            logFileCreateWatcher.Dispose();
+            logRootWatcher.EnableRaisingEvents = false;
+            logRootWatcher.Created -= LogRootWatcher_FolderCreated;
+            logRootWatcher.Renamed -= LogRootWatcher_FolderRenamed;
+            logRootWatcher.Dispose();
+            activeLogWatcher.EnableRaisingEvents = false;
+            activeLogWatcher.Created -= LogFileCreateWatcher_Created;
+            activeLogWatcher.Renamed -= LogFileCreateWatcher_Created;
+            activeLogWatcher.Changed -= LogFileCreateWatcher_Changed;
+            activeLogWatcher.Dispose();
             screenshotWatcher.EnableRaisingEvents = false;
             screenshotWatcher.Created -= ScreenshotWatcher_Created;
             screenshotWatcher.Created -= ScreenshotWatcher_FolderCreated;

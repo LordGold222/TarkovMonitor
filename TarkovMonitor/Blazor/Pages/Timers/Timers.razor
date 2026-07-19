@@ -26,34 +26,36 @@
     private TimeSpan RunThroughRemainingTime;
     private TimeSpan TimeInRaidTime;
     private TimeSpan ScavCooldownTime;
+    private System.Threading.Timer? displayTimer;
 
     protected override void OnInitialized()
     {
         base.OnInitialized();
 
-        timersManager.RaidTimerChanged += TimersManager_RaidTimerChanged;
-        timersManager.RunThroughTimerChanged += TimersManager_RunThroughTimerChanged;
-        timersManager.ScavCooldownTimerChanged += TimersManager_ScavCooldownTimerChanged;
-
-        ScavCooldownTime = TimeSpan.FromSeconds(TarkovDev.ScavCooldownSeconds());
+        timersManager.StateChanged += TimersManager_StateChanged;
+        RefreshSnapshot();
+        displayTimer = new(_ => _ = InvokeAsync(() =>
+        {
+            RefreshSnapshot();
+            StateHasChanged();
+        }), null, 1000, 1000);
     }
 
-    private async void TimersManager_RaidTimerChanged(object? sender, TimerChangedEventArgs e)
+    private void TimersManager_StateChanged(object? sender, EventArgs e)
     {
-        TimeInRaidTime = e.TimerValue;
-        await InvokeAsync(() => StateHasChanged());
+        _ = InvokeAsync(() =>
+        {
+            RefreshSnapshot();
+            StateHasChanged();
+        });
     }
 
-    private async void TimersManager_RunThroughTimerChanged(object? sender, TimerChangedEventArgs e)
+    private void RefreshSnapshot()
     {
-        RunThroughRemainingTime = e.TimerValue;
-        await InvokeAsync(() => StateHasChanged());
-    }
-
-    private async void TimersManager_ScavCooldownTimerChanged(object? sender, TimerChangedEventArgs e)
-    {
-        ScavCooldownTime = e.TimerValue;
-        await InvokeAsync(() => StateHasChanged());
+        var snapshot = timersManager.Snapshot;
+        TimeInRaidTime = snapshot.TimeInRaid;
+        RunThroughRemainingTime = snapshot.RunThroughRemaining;
+        ScavCooldownTime = snapshot.ScavCooldownRemaining;
     }
 
     protected override void OnAfterRender(bool firstRender)
@@ -68,8 +70,7 @@
      // Clean Up Events
     public void Dispose()
     {
-        timersManager.RaidTimerChanged -= TimersManager_RaidTimerChanged;
-        timersManager.RunThroughTimerChanged -= TimersManager_RunThroughTimerChanged;
-        timersManager.ScavCooldownTimerChanged -= TimersManager_ScavCooldownTimerChanged;
+        timersManager.StateChanged -= TimersManager_StateChanged;
+        displayTimer?.Dispose();
     }
 }

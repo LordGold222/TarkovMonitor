@@ -93,18 +93,23 @@ namespace TarkovMonitor
             var first = FindRecordStart(text, 0);
             if (first > 0) text.Remove(0, first);
 
-            while (text.Length > 0)
+            var current = 0;
+            while (current < text.Length)
             {
-                var next = FindRecordStart(text, 1);
+                var next = FindRecordStart(text, current + 1);
                 if (next < 0) break;
-                Emit(text.ToString(0, next), initialRead);
-                text.Remove(0, next);
+                Emit(text.ToString(current, next - current), initialRead);
+                current = next;
             }
 
-            if (flush && text.Length > 0)
+            if (flush && current < text.Length)
             {
-                Emit(text.ToString(), initialRead);
+                Emit(text.ToString(current, text.Length - current), initialRead);
                 text.Clear();
+            }
+            else if (current > 0)
+            {
+                text.Remove(0, current);
             }
         }
 

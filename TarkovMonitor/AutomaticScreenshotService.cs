@@ -34,7 +34,7 @@ internal sealed class AutomaticScreenshotService : IDisposable
         }
         if (!Properties.Settings.Default.automaticScreenshotsEnabled || binding is null)
         {
-            ScheduleTimer(1000);
+            timer.Change(Timeout.Infinite, Timeout.Infinite);
             return;
         }
         if (!gameWatcher.IsGameForeground())
@@ -67,13 +67,22 @@ internal sealed class AutomaticScreenshotService : IDisposable
         if (e.PropertyName is "automaticScreenshotsEnabled" or "automaticScreenshotIntervalSeconds")
         {
             Interlocked.Exchange(ref nextCapture, 0);
-            if (raidActive) ScheduleTimer(0);
+            ReevaluateSchedule();
         }
     }
 
     private void ControlSettingsChanged(object? sender, ControlSettingsEventArgs e)
     {
         binding = ScreenshotKeyBinding.TryParse(e.ControlSettings);
+        ReevaluateSchedule();
+    }
+
+    private void ReevaluateSchedule()
+    {
+        if (raidActive && Properties.Settings.Default.automaticScreenshotsEnabled && binding is not null)
+            ScheduleTimer(0);
+        else
+            timer.Change(Timeout.Infinite, Timeout.Infinite);
     }
 
     private void ScheduleNext(long now)
@@ -107,6 +116,14 @@ internal sealed class AutomaticScreenshotService : IDisposable
 
 internal sealed class ScreenshotKeyBinding
 {
+    private static readonly IReadOnlyDictionary<string, Keys> Aliases =
+        new Dictionary<string, Keys>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["LeftControl"] = Keys.LControlKey, ["RightControl"] = Keys.RControlKey,
+            ["LeftShift"] = Keys.LShiftKey, ["RightShift"] = Keys.RShiftKey,
+            ["LeftAlt"] = Keys.LMenu, ["RightAlt"] = Keys.RMenu,
+            ["BackQuote"] = Keys.Oemtilde, ["Minus"] = Keys.OemMinus, ["Equals"] = Keys.Oemplus,
+        };
     private readonly INPUT[] inputs;
     private ScreenshotKeyBinding(ushort[] keys)
     {
@@ -139,14 +156,7 @@ internal sealed class ScreenshotKeyBinding
 
     private static Keys ParseKey(string name)
     {
-        var aliases = new Dictionary<string, Keys>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["LeftControl"] = Keys.LControlKey, ["RightControl"] = Keys.RControlKey,
-            ["LeftShift"] = Keys.LShiftKey, ["RightShift"] = Keys.RShiftKey,
-            ["LeftAlt"] = Keys.LMenu, ["RightAlt"] = Keys.RMenu,
-            ["BackQuote"] = Keys.Oemtilde, ["Minus"] = Keys.OemMinus, ["Equals"] = Keys.Oemplus,
-        };
-        if (aliases.TryGetValue(name, out var alias)) return alias;
+        if (Aliases.TryGetValue(name, out var alias)) return alias;
         if (name.StartsWith("Alpha") && name.Length == 6 && char.IsDigit(name[5]))
             return Keys.D0 + (name[5] - '0');
         return Enum.TryParse<Keys>(name, true, out var key) ? key : Keys.None;

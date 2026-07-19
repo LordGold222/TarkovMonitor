@@ -64,8 +64,12 @@ namespace TarkovMonitor
         private static readonly SemaphoreSlim updateLock = new(1, 1);
 
         public static List<Task> Tasks { get; private set; } = new();
+        private static IReadOnlyDictionary<string, Task> TasksById { get; set; } =
+            new Dictionary<string, Task>();
         public static List<Map> Maps { get; private set; } = new();
         private static IReadOnlyDictionary<string, Map> MapsByNameId { get; set; } =
+            new Dictionary<string, Map>(StringComparer.OrdinalIgnoreCase);
+        private static IReadOnlyDictionary<string, Map> MapsByNormalizedName { get; set; } =
             new Dictionary<string, Map>(StringComparer.OrdinalIgnoreCase);
         public static event EventHandler? MapsUpdated;
         public static List<Item> Items { get; private set; } = new();
@@ -76,6 +80,7 @@ namespace TarkovMonitor
         public static DateTime ScavAvailableTime { get; set; } = DateTime.Now;
         private static string? currentPlayerAccountId;
         private static string? currentPlayerName;
+        private static TarkovDataSnapshot? publishedSnapshot;
 
         private static Dictionary<ProfileType, int> ScavCooldownBaseValues = new() {
             { ProfileType.Regular, 1500 },
@@ -83,8 +88,11 @@ namespace TarkovMonitor
         };
 
         public static Item? FindItem(string id) => ItemsById.TryGetValue(id, out var item) ? item : null;
+        public static Task? FindTask(string id) => TasksById.TryGetValue(id, out var task) ? task : null;
         public static Map? FindMapByNameId(string? nameId) =>
             nameId != null && MapsByNameId.TryGetValue(nameId, out var map) ? map : null;
+        public static Map? FindMap(string? normalizedName) =>
+            normalizedName != null && MapsByNormalizedName.TryGetValue(normalizedName, out var map) ? map : null;
         public async static System.Threading.Tasks.Task<TarkovDataLoadResult> UpdateApiData()
         {
             await updateLock.WaitAsync();
@@ -96,21 +104,30 @@ namespace TarkovMonitor
                     mode,
                     Properties.Settings.Default.language);
                 var snapshot = result.Snapshot;
+                if (ReferenceEquals(snapshot, publishedSnapshot))
+                    return result;
 
                 var itemsById = snapshot.Items.ToDictionary(item => item.id);
+                var tasksById = snapshot.Tasks.ToDictionary(task => task.id);
                 var mapsByNameId = snapshot.Maps
                     .Where(map => !string.IsNullOrEmpty(map.nameId))
                     .ToDictionary(map => map.nameId, StringComparer.OrdinalIgnoreCase);
+                var mapsByNormalizedName = snapshot.Maps
+                    .Where(map => !string.IsNullOrEmpty(map.normalizedName))
+                    .ToDictionary(map => map.normalizedName, StringComparer.OrdinalIgnoreCase);
 
                 Items = snapshot.Items;
                 ItemsById = itemsById;
                 Maps = snapshot.Maps;
                 MapsByNameId = mapsByNameId;
+                MapsByNormalizedName = mapsByNormalizedName;
                 Tasks = snapshot.Tasks;
+                TasksById = tasksById;
                 QuestWaypointIndex.Rebuild(Tasks);
                 Traders = snapshot.Traders;
                 Stations = snapshot.Stations;
                 PlayerLevels = snapshot.PlayerLevels;
+                publishedSnapshot = snapshot;
                 if (snapshot.ScavCooldownSeconds > 0)
                 {
                     lock (ScavCooldownBaseValues)

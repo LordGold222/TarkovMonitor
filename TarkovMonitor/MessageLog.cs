@@ -90,9 +90,10 @@ namespace TarkovMonitor
                 }
                 else
                 {
+                    var lengthChanged = monitorMessage.Message.Length != message.Length;
                     monitorMessage.Message = message;
                     monitorMessage.Time = DateTime.Now;
-                    messages.ItemChanged();
+                    if (lengthChanged) messages.ItemChanged();
                 }
             }
             newMessage(this, new NewLogMessageArgs(monitorMessage, created && notifyOnCreate));
