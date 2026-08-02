@@ -95,7 +95,7 @@ namespace TarkovMonitor
             nameId != null && MapsByNameId.TryGetValue(nameId, out var map) ? map : null;
         public static Map? FindMap(string? normalizedName) =>
             normalizedName != null && MapsByNormalizedName.TryGetValue(normalizedName, out var map) ? map : null;
-        public async static System.Threading.Tasks.Task<TarkovDataLoadResult> UpdateApiData()
+        internal async static System.Threading.Tasks.Task<TarkovDataLoadResult> UpdateApiData()
         {
             await updateLock.WaitAsync();
             try

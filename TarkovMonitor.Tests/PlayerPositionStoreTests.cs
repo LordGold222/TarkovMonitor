@@ -14,7 +14,7 @@ public sealed class PlayerPositionStoreTests
         store.BeginRaid("customs");
         store.Update(
             new PlayerPositionEventArgs(
-                new RaidInfo { Map = "bigmap" },
+                new RaidInfo { Map = new TarkovDev.Map { nameId = "bigmap", normalizedName = "customs" } },
                 new Profile(),
                 new Position(10, 2, -20),
                 42,
